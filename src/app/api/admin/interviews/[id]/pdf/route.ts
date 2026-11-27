@@ -28,6 +28,7 @@ export async function GET(
       headers: {
         "Content-Type": isPdf ? "application/pdf" : "text/html; charset=utf-8",
         "Content-Disposition": `attachment; filename="assessment-report-${id}.${isPdf ? "pdf" : "html"}"`,
+        "X-Report-Format": isPdf ? "pdf" : "html-fallback",
       },
     });
   } catch (err: any) {
