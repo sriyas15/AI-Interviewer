@@ -37,7 +37,7 @@ An enterprise-grade, autonomous technical interview platform powered by Next.js,
 - **GDPR Data Deletion Compliance**: Self-serve data erasure requests submitted by candidates from settings.
 - **Distributed Redis Rate Limiting**: Atomic sliding-window rate limiting backed by Redis `multi().incr().ttl()` (with in-memory fallback) across scaled instances.
 - **Asynchronous BullMQ Worker**: Dedicated background worker (`src/worker.ts`) decoupled from Next.js web handlers to process LLM feedback generation, code grading, and score computation asynchronously via Redis.
-- **Isolated Code Sandboxing**: Remote multi-language code execution via Judge0 (`judge0/judge0:v1.13.0`) with isolated sandboxing and function-call stdout wrappers for Python, JavaScript, TypeScript, Java, and C++.
+- **Isolated Code Sandboxing**: Remote code execution via Judge0 (`judge0/judge0:v1.13.0`) batch API with isolated sandboxing and function-call stdout wrappers for Python, JavaScript, and TypeScript (unsupported languages safely return `NOT_EVALUATED` for human/AI review).
 - **Binary PDF Reports**: Print-ready candidate assessment summaries generated via headless Playwright (`page.pdf()`).
 - **Platform Healthcheck**: `/api/health` monitoring database connectivity and memory usage.
 
