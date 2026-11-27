@@ -13,6 +13,7 @@ import {
 import { calculateHintPenalty, computeCodeCorrectnessScore } from "@/lib/scoring";
 import { executeCodeOnServer } from "@/lib/judge0";
 import { enqueueReportGeneration } from "@/lib/queue";
+import { rateLimit } from "@/lib/rate-limit";
 
 export interface CreateInterviewResult {
   success: boolean;
@@ -113,6 +114,14 @@ export async function requestHintAction(input: {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: "Unauthorized" };
+    }
+
+    const limiter = await rateLimit(`hint:${session.user.id}`, {
+      limit: 15,
+      windowMs: 60000,
+    });
+    if (!limiter.success) {
+      return { success: false, error: "Too many hint requests. Please wait a moment." };
     }
 
     const { interviewId, questionId } = input;
@@ -423,6 +432,14 @@ export async function submitAnswerAndEvaluate(input: SubmitAnswerInput) {
     const session = await auth();
     if (!session?.user?.id) {
       return { success: false, error: "Unauthorized" };
+    }
+
+    const limiter = await rateLimit(`submit:${session.user.id}`, {
+      limit: 20,
+      windowMs: 60000,
+    });
+    if (!limiter.success) {
+      return { success: false, error: "Too many submissions. Please wait a moment before trying again." };
     }
 
     const {

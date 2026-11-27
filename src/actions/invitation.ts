@@ -4,6 +4,7 @@ import { auth } from "@/auth";
 import { db } from "@/lib/db";
 import { InvitationStatus, InterviewStatus, Role } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { rateLimit } from "@/lib/rate-limit";
 
 export async function getInvitationData(token: string) {
   const invitation = await db.interviewInvitation.findUnique({
@@ -146,6 +147,17 @@ export async function startInvitedInterviewAction(token: string) {
       return {
         success: false,
         error: "Authentication required. Please sign in or set your password to begin.",
+      };
+    }
+
+    const limiter = await rateLimit(`invite-start:${session.user.id}:${token}`, {
+      limit: 10,
+      windowMs: 60000,
+    });
+    if (!limiter.success) {
+      return {
+        success: false,
+        error: "Too many attempts. Please wait a moment and try again.",
       };
     }
 

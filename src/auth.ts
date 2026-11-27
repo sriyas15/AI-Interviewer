@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 import { loginSchema } from "@/lib/validations";
 import { authConfig } from "@/auth.config";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   ...authConfig,
@@ -31,6 +32,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         const { email, password } = validated.data;
         const normalizedEmail = email.toLowerCase().trim();
+
+        const limiter = await rateLimit(`login:${normalizedEmail}`, {
+          limit: 10,
+          windowMs: 60000,
+        });
+        if (!limiter.success) {
+          return null;
+        }
 
         const user = await db.user.findUnique({
           where: { email: normalizedEmail },
