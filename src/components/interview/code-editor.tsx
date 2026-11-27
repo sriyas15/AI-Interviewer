@@ -456,8 +456,6 @@ export function CodeEditor({
             <option value="javascript">JavaScript (Node.js)</option>
             <option value="typescript">TypeScript</option>
             <option value="python">Python 3</option>
-            <option value="java">Java 17</option>
-            <option value="cpp">C++ (GCC)</option>
           </select>
         </div>
 

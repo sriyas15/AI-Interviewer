@@ -1,4 +1,4 @@
-import { TestCase, CodeExecutionSummary } from "./code-runner";
+import { TestCase, CodeExecutionSummary, deepEqual } from "./code-runner";
 import { logger } from "./logger";
 
 export const JUDGE0_LANGUAGE_IDS: Record<string, number> = {
@@ -10,11 +10,13 @@ export const JUDGE0_LANGUAGE_IDS: Record<string, number> = {
   c: 50,
 };
 
+const HARNESS_SUPPORTED_LANGUAGES = new Set(["python", "javascript", "typescript"]);
+const PREFERRED_ENTRY_NAMES = new Set(["solution", "solve", "twoSum", "merge", "main"]);
+
 export interface Judge0SubmissionRequest {
   source_code: string;
   language_id: number;
   stdin?: string;
-  expected_output?: string;
   cpu_time_limit?: number;
   memory_limit?: number;
 }
@@ -32,38 +34,75 @@ export interface Judge0SubmissionResponse {
 }
 
 /**
- * Extracts candidate function name from source code across multiple languages.
+ * Extracts candidate entry-point function name from source code.
+ * Uses explicit entryPoint when provided; otherwise prefers known entry names
+ * or the last top-level function so helper functions defined above are not called.
  */
-function detectFunctionName(code: string, language: string): string {
+export function detectFunctionName(
+  code: string,
+  language: string,
+  entryPoint?: string
+): string {
+  if (entryPoint && entryPoint.trim()) {
+    return entryPoint.trim();
+  }
+
   const normLang = language.toLowerCase();
+  const matches: string[] = [];
+
   if (normLang === "python") {
-    const m = /def\s+([a-zA-Z0-9_]+)\s*\(/.exec(code);
-    return m ? m[1] : "solution";
+    const regex = /^def\s+([a-zA-Z0-9_]+)\s*\(/gm;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(code)) !== null) {
+      matches.push(m[1]);
+    }
+  } else {
+    // JS/TS top-level or named functions
+    const regex = /(?:function\s+([a-zA-Z0-9_$]+)|(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?(?:function|\([^)]*\)\s*=>|[a-zA-Z0-9_$]+\s*=>))/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(code)) !== null) {
+      const name = m[1] || m[2];
+      if (name) matches.push(name);
+    }
   }
-  if (normLang === "java") {
-    const m = /(?:public|protected|private|\s)+[\w<>\[\]]+\s+([a-zA-Z0-9_]+)\s*\(/.exec(code);
-    return m ? m[1] : "solution";
+
+  if (matches.length === 0) return "solution";
+
+  const preferred = matches.find((name) => PREFERRED_ENTRY_NAMES.has(name));
+  if (preferred) return preferred;
+
+  return matches[matches.length - 1];
+}
+
+/**
+ * Parses Judge0 stdout into a typed value for strict structural comparison.
+ */
+function parseJudge0Stdout(stdout: string): any {
+  const trimmed = stdout.trim();
+  if (!trimmed) return "";
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return trimmed;
   }
-  if (normLang === "cpp" || normLang === "c") {
-    const m = /[\w<>\[\]:&*]+\s+([a-zA-Z0-9_]+)\s*\(/.exec(code);
-    return m ? m[1] : "solution";
-  }
-  // JS/TS
-  const m = /(?:function\s+([a-zA-Z0-9_$]+)|(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=)/.exec(code);
-  return m ? (m[1] || m[2]) : "solution";
 }
 
 /**
  * Wraps function-style candidate solution into a standalone executable program
- * suitable for Judge0 stdin/stdout execution across languages.
+ * suitable for Judge0 execution. Returns null for languages without a harness.
  */
-function buildJudge0ExecutableSource(
+export function buildJudge0ExecutableSource(
   code: string,
   language: string,
-  testCaseInput: string
-): string {
+  testCaseInput: string,
+  entryPoint?: string
+): string | null {
   const normLang = language.toLowerCase();
-  const fnName = detectFunctionName(code, normLang);
+  if (!HARNESS_SUPPORTED_LANGUAGES.has(normLang)) {
+    return null;
+  }
+
+  const fnName = detectFunctionName(code, normLang, entryPoint);
 
   if (normLang === "python") {
     return `
@@ -88,7 +127,7 @@ def __judge0_harness():
             args = (eval(raw_input),)
 
         res = fn(*args)
-        # Print JSON-serialized result for stdout comparison
+        # Print JSON-serialized result for strict structural comparison
         print(json.dumps(res, separators=(',', ':')))
     except Exception as e:
         print(f"RuntimeError: {e}", file=sys.stderr)
@@ -99,8 +138,7 @@ if __name__ == "__main__":
 `;
   }
 
-  if (normLang === "javascript" || normLang === "typescript") {
-    return `
+  return `
 // Candidate Solution
 ${code}
 
@@ -133,21 +171,57 @@ try {
   process.exit(1);
 }
 `;
-  }
-
-  // Fallback: return raw code
-  return code;
 }
 
 /**
- * Runs candidate code against test cases using Judge0 CE.
- * When Judge0 is offline or unavailable, returns "not evaluated" to ensure
- * untrusted user code NEVER runs directly in the host server process.
+ * Polls Judge0 batch submissions until all items have finished processing.
+ */
+async function pollJudge0Batch(
+  judge0Url: string,
+  tokens: string[],
+  headers: Record<string, string>
+): Promise<Judge0SubmissionResponse[]> {
+  const maxAttempts = 20;
+  const pollDelayMs = 400;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch(
+      `${judge0Url}/submissions/batch?tokens=${encodeURIComponent(tokens.join(","))}&base64_encoded=false`,
+      { method: "GET", headers }
+    );
+    if (!res.ok) {
+      throw new Error(`Judge0 batch poll failed with HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const submissions: Judge0SubmissionResponse[] = Array.isArray(data)
+      ? data
+      : data.submissions || [];
+
+    const allDone =
+      submissions.length === tokens.length &&
+      submissions.every((s) => s.status && s.status.id > 2);
+
+    if (allDone) {
+      return submissions;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+  }
+
+  throw new Error("Judge0 batch execution timed out");
+}
+
+/**
+ * Runs candidate code against test cases using Judge0 CE batch API.
+ * When Judge0 is offline or the language has no harness, returns NOT_EVALUATED
+ * so untrusted user code NEVER runs directly in the host server process.
  */
 export async function executeCodeOnServer(
   code: string,
   testCases: TestCase[],
-  language: string = "javascript"
+  language: string = "javascript",
+  entryPoint?: string
 ): Promise<CodeExecutionSummary & { status?: string }> {
   const judge0Url = process.env.JUDGE0_URL?.replace(/\/$/, "");
   const judge0ApiKey = process.env.JUDGE0_API_KEY;
@@ -165,66 +239,89 @@ export async function executeCodeOnServer(
     };
   }
 
+  if (!HARNESS_SUPPORTED_LANGUAGES.has(normLang)) {
+    return {
+      passed: null,
+      total: testCases.length,
+      results: testCases.map((tc) => ({
+        input: tc.input,
+        expected: String(tc.expectedOutput),
+        actual: `Not evaluated (${normLang} harness unavailable)`,
+        passed: false,
+        isHidden: !!tc.isHidden,
+        error: `Automated test execution is not supported for ${normLang}. Code preserved for interviewer review.`,
+      })),
+      logs: [
+        `Automated test evaluation skipped: ${normLang} harness is not supported. Code solution will be evaluated by interviewer / AI.`,
+      ],
+      status: "NOT_EVALUATED",
+    };
+  }
+
   if (judge0Url && langId) {
     try {
       logger.info({ event: "judge0_execution_start", language: normLang, testCaseCount: testCases.length });
 
-      const results = [];
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (judge0ApiKey) {
+        headers["X-RapidAPI-Key"] = judge0ApiKey;
+        headers["X-RapidAPI-Host"] = new URL(judge0Url).host;
+      }
+
+      const submissions = testCases.map((tc) => ({
+        source_code: buildJudge0ExecutableSource(code, normLang, tc.input, entryPoint)!,
+        language_id: langId,
+        stdin: tc.input,
+        cpu_time_limit: 2,
+      }));
+
+      const batchCreateRes = await fetch(`${judge0Url}/submissions/batch?base64_encoded=false`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ submissions }),
+      });
+
+      if (!batchCreateRes.ok) {
+        throw new Error(`Judge0 batch create responded with HTTP ${batchCreateRes.status}`);
+      }
+
+      const createdTokens: Array<{ token: string }> = await batchCreateRes.json();
+      const tokens = createdTokens.map((t) => t.token).filter(Boolean);
+      if (tokens.length !== testCases.length) {
+        throw new Error("Judge0 batch create did not return tokens for all test cases");
+      }
+
+      const batchResults = await pollJudge0Batch(judge0Url, tokens, headers);
       let passedCount = 0;
 
-      for (const tc of testCases) {
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
+      const results = testCases.map((tc, idx) => {
+        const subData = batchResults[idx];
+        const rawStdout = (subData?.stdout || "").trim();
+        const exitedCleanly = subData?.status?.id === 3;
+        const parsedActual = parseJudge0Stdout(rawStdout);
+        const passed = exitedCleanly && deepEqual(parsedActual, tc.expectedOutput);
+        if (passed) passedCount++;
+
+        return {
+          input: tc.input,
+          expected: typeof tc.expectedOutput === "string" ? tc.expectedOutput : JSON.stringify(tc.expectedOutput),
+          actual: rawStdout || (subData?.stderr || subData?.compile_output || "").trim(),
+          passed,
+          isHidden: !!tc.isHidden,
+          error: !exitedCleanly
+            ? (subData?.stderr || subData?.compile_output || subData?.status?.description || "Execution failed")
+            : undefined,
         };
-        if (judge0ApiKey) {
-          headers["X-RapidAPI-Key"] = judge0ApiKey;
-          headers["X-RapidAPI-Host"] = new URL(judge0Url).host;
-        }
-
-        const executableSource = buildJudge0ExecutableSource(code, normLang, tc.input);
-        const expectedNormalized =
-          typeof tc.expectedOutput === "string"
-            ? tc.expectedOutput.trim().replace(/\s+/g, "")
-            : JSON.stringify(tc.expectedOutput);
-
-        // Create submission with wait=true
-        const subRes = await fetch(`${judge0Url}/submissions?wait=true`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            source_code: executableSource,
-            language_id: langId,
-            stdin: tc.input,
-            expected_output: expectedNormalized,
-            cpu_time_limit: 2,
-          }),
-        });
-
-        if (subRes.ok) {
-          const subData: Judge0SubmissionResponse = await subRes.json();
-          const actualOutput = (subData.stdout || "").trim().replace(/\s+/g, "");
-          const isAccepted = subData.status?.id === 3 || actualOutput === expectedNormalized;
-          if (isAccepted) passedCount++;
-
-          results.push({
-            input: tc.input,
-            expected: String(tc.expectedOutput),
-            actual: (subData.stdout || subData.stderr || subData.compile_output || "").trim(),
-            passed: isAccepted,
-            isHidden: !!tc.isHidden,
-            error: subData.stderr || subData.compile_output || undefined,
-          });
-        } else {
-          throw new Error(`Judge0 responded with HTTP ${subRes.status}`);
-        }
-      }
+      });
 
       logger.info({ event: "judge0_execution_complete", passed: passedCount, total: testCases.length });
       return {
         passed: passedCount,
         total: testCases.length,
         results,
-        logs: [`Executed ${testCases.length} test cases via Judge0 sandbox [${normLang}].`],
+        logs: [`Executed ${testCases.length} test cases via Judge0 batch sandbox [${normLang}].`],
         status: "COMPLETED",
       };
     } catch (err: any) {
