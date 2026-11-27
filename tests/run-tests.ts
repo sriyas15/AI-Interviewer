@@ -3,7 +3,7 @@ import { runFollowUpTests } from "./follow-up.test";
 import { runInvitationClaimTests } from "./invitation-claim.test";
 import { runCodeExecutionTests } from "./code-execution.test";
 import { runCodeRunnerTests } from "./code-runner.test";
-import { runIntegrationPipelineTests } from "./integration-pipeline.test";
+import { runIntegrationPipelineTests } from "./pipeline.simulation.test";
 
 async function main() {
   console.log("=========================================");

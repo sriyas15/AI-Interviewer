@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { executeCodeAgainstTestCases } from "../src/lib/code-runner";
+import { executeCodeAgainstTestCases } from "./helpers/vm-runner";
+import { detectFunctionName, buildJudge0ExecutableSource } from "../src/lib/judge0";
 
 export async function runCodeRunnerTests() {
-  console.log("▶ Running Server-Side Code Sandbox Tests (from src/lib/code-runner)...");
+  console.log("▶ Running Test-Only VM Code Runner Tests (from tests/helpers/vm-runner)...");
 
   // 1. Valid JavaScript solution
   {
@@ -72,5 +73,29 @@ export async function runCodeRunnerTests() {
     assert.match(res.results[0]?.error || "", /Calculation overflow/i);
   }
 
-  console.log("  ✔ All Server-Side Code Sandbox Tests Passed!");
+  // 5. Judge0 harness detection & unsupported language guard
+  {
+    const pyWithHelper = `
+def helper(x):
+    return x * 2
+
+def solution(nums):
+    return [helper(n) for n in nums]
+`;
+    assert.equal(detectFunctionName(pyWithHelper, "python"), "solution");
+    assert.equal(detectFunctionName(pyWithHelper, "python", "customEntry"), "customEntry");
+
+    const jsWithHelper = `
+function helper(x) { return x + 1; }
+function processItems(arr) { return arr.map(helper); }
+`;
+    assert.equal(detectFunctionName(jsWithHelper, "javascript"), "processItems");
+
+    // Unsupported languages must return null rather than raw code
+    assert.equal(buildJudge0ExecutableSource("class Solution {}", "java", "[1,2]"), null);
+    assert.equal(buildJudge0ExecutableSource("int sol() { return 0; }", "cpp", "[1,2]"), null);
+    assert.ok(buildJudge0ExecutableSource("def solution(x): return x", "python", "1"));
+  }
+
+  console.log("  ✔ All Server-Side Code Sandbox & Judge0 Harness Tests Passed!");
 }
