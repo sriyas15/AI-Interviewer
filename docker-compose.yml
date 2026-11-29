@@ -19,6 +19,22 @@ services:
       timeout: 5s
       retries: 5
 
+  judge0-db:
+    image: postgres:16-alpine
+    container_name: ai_interviewer_judge0_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0password
+      POSTGRES_DB: judge0
+    volumes:
+      - judge0_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U judge0 -d judge0"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   redis:
     image: redis:7-alpine
     container_name: ai_interviewer_redis
@@ -43,16 +59,49 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      POSTGRES_HOST: postgres
+      POSTGRES_HOST: judge0-db
       POSTGRES_PORT: 5432
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: ai_interviewer
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0password
+      POSTGRES_DB: judge0
     depends_on:
-      postgres:
+      judge0-db:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  judge0-workers:
+    image: judge0/judge0:v1.13.0
+    container_name: ai_interviewer_judge0_workers
+    command: ["./scripts/workers"]
+    privileged: true
+    restart: unless-stopped
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      POSTGRES_HOST: judge0-db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0password
+      POSTGRES_DB: judge0
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ai_interviewer_migrate
+    command: ["sh", "-c", "npx prisma db push && npx prisma db seed"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql://postgres:password@postgres:5432/ai_interviewer"
 
   worker:
     build:
@@ -62,8 +111,8 @@ services:
     command: ["npm", "run", "worker"]
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     environment:
@@ -85,8 +134,8 @@ services:
     container_name: ai_interviewer_app
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     ports:
@@ -95,10 +144,10 @@ services:
       DATABASE_URL: "postgresql://postgres:password@postgres:5432/ai_interviewer"
       REDIS_URL: "redis://redis:6379"
       JUDGE0_URL: "http://judge0:2358"
-      AUTH_SECRET: "replace-with-long-random-secret-in-production-env"
-      NEXTAUTH_SECRET: "replace-with-long-random-secret-in-production-env"
-      AUTH_URL: "http://localhost:3000"
-      NEXTAUTH_URL: "http://localhost:3000"
+      AUTH_SECRET: "${AUTH_SECRET:-dev-insecure-change-me-at-least-32-chars}"
+      NEXTAUTH_SECRET: "${NEXTAUTH_SECRET:-${AUTH_SECRET:-dev-insecure-change-me-at-least-32-chars}}"
+      AUTH_URL: "${AUTH_URL:-http://localhost:3000}"
+      NEXTAUTH_URL: "${NEXTAUTH_URL:-http://localhost:3000}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       SMTP_HOST: "${SMTP_HOST:-smtp.gmail.com}"
@@ -109,5 +158,5 @@ services:
 
 volumes:
   postgres_data:
+  judge0_db_data:
   redis_data:
-

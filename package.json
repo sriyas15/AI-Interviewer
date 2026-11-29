@@ -8,7 +8,8 @@
     "start": "next start",
     "worker": "tsx src/worker.ts",
     "lint": "eslint",
-    "test": "tsx tests/run-tests.ts"
+    "test": "tsx tests/run-tests.ts",
+    "test:integration": "tsx tests/db.integration.test.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

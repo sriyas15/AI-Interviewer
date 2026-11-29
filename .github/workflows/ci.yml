@@ -11,8 +11,33 @@ jobs:
     name: Lint, Test, & Build
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: ai_interviewer
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
     env:
       DATABASE_URL: "postgresql://postgres:password@localhost:5432/ai_interviewer"
+      REDIS_URL: "redis://localhost:6379"
       AUTH_SECRET: "ci-test-secret-change-in-production-min-32-chars"
       NEXTAUTH_SECRET: "ci-test-secret-change-in-production-min-32-chars"
       AUTH_URL: "http://localhost:3000"
@@ -33,8 +58,14 @@ jobs:
       - name: Generate Prisma Client
         run: npx prisma generate
 
-      - name: Run Test Suite
+      - name: Push Prisma Schema to Test Postgres
+        run: npx prisma db push
+
+      - name: Run Unit & Simulation Test Suite
         run: npm test
+
+      - name: Run Real Postgres Integration Tests
+        run: npm run test:integration
 
       - name: Run ESLint
         run: npm run lint
@@ -44,4 +75,3 @@ jobs:
 
       - name: Build Next.js Application
         run: npm run build
-

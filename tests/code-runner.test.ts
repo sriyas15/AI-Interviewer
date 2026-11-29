@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { executeCodeAgainstTestCases } from "./helpers/vm-runner";
-import { detectFunctionName, buildJudge0ExecutableSource } from "../src/lib/judge0";
+import { detectFunctionName, buildJudge0ExecutableSource, parseJudge0Stdout } from "../src/lib/judge0";
 
 export async function runCodeRunnerTests() {
   console.log("▶ Running Test-Only VM Code Runner Tests (from tests/helpers/vm-runner)...");
@@ -95,6 +95,12 @@ function processItems(arr) { return arr.map(helper); }
     assert.equal(buildJudge0ExecutableSource("class Solution {}", "java", "[1,2]"), null);
     assert.equal(buildJudge0ExecutableSource("int sol() { return 0; }", "cpp", "[1,2]"), null);
     assert.ok(buildJudge0ExecutableSource("def solution(x): return x", "python", "1"));
+
+    // Debug prints before __RESULT__: marker must not break JSON parsing
+    const noisyStdout = "debug log line 1\n{\"debug\": true}\n__RESULT__:[[1,6],[8,10]]\n";
+    const parsed = parseJudge0Stdout(noisyStdout);
+    assert.deepEqual(parsed.value, [[1, 6], [8, 10]]);
+    assert.equal(parsed.display, "[[1,6],[8,10]]");
   }
 
   console.log("  ✔ All Server-Side Code Sandbox & Judge0 Harness Tests Passed!");
