@@ -23,7 +23,7 @@ interface InvitePageProps {
 export default async function InvitePage({ params }: InvitePageProps) {
   const { token } = await params;
   const session = await auth();
-  const { invitation, error } = await getInvitationData(token);
+  const { invitation, accountStatus, error } = await getInvitationData(token);
 
   if (error === "INVITATION_NOT_FOUND" || !invitation) {
     return notFound();
@@ -164,6 +164,7 @@ export default async function InvitePage({ params }: InvitePageProps) {
             candidateEmail={invitation.candidateEmail}
             candidateName={invitation.candidateName}
             currentSessionEmail={session?.user?.email || null}
+            accountExists={accountStatus?.exists ?? false}
           />
         )}
 

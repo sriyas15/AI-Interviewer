@@ -14,12 +14,25 @@ import {
 import {
   verifyEmailAction,
   resendVerificationEmailAction,
+  type ActionResult,
 } from "@/actions/auth";
+
+// Deduplicate verification requests per token across React StrictMode double-mounts
+const verificationPromiseCache = new Map<string, Promise<ActionResult>>();
+
+function getSafeCallbackUrl(url: string | null): string {
+  if (!url) return "/dashboard";
+  if (url.startsWith("/") && !url.startsWith("//") && !url.startsWith("/\\")) {
+    return url;
+  }
+  return "/dashboard";
+}
 
 function VerifyEmailContent() {
   const searchParams = useSearchParams();
   const token = searchParams.get("token");
   const emailParam = searchParams.get("email");
+  const callbackUrl = getSafeCallbackUrl(searchParams.get("callbackUrl"));
 
   const [status, setStatus] = useState<"loading" | "success" | "error" | "prompt">(
     token ? "loading" : "prompt"
@@ -37,7 +50,12 @@ function VerifyEmailContent() {
 
     async function verify() {
       try {
-        const res = await verifyEmailAction(token!);
+        let promise = verificationPromiseCache.get(token!);
+        if (!promise) {
+          promise = verifyEmailAction(token!);
+          verificationPromiseCache.set(token!, promise);
+        }
+        const res = await promise;
         if (!mounted) return;
         if (res.success) {
           setStatus("success");
@@ -146,7 +164,11 @@ function VerifyEmailContent() {
           </p>
 
           <Link
-            href="/login?verified=true"
+            href={
+              callbackUrl !== "/dashboard"
+                ? `/login?verified=true${emailParam ? `&email=${encodeURIComponent(emailParam)}` : ""}&callbackUrl=${encodeURIComponent(callbackUrl)}`
+                : "/login?verified=true"
+            }
             className="btn btn-primary"
             style={{ width: "100%", padding: "0.75rem" }}
           >

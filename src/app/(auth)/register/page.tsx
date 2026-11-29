@@ -2,16 +2,27 @@
 
 import { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { BrainCircuit, AlertCircle, Loader2, Eye, EyeOff, Check, X } from "lucide-react";
 import { GoogleButton } from "@/components/auth/google-button";
 import { registerUser } from "@/actions/auth";
 
+function getSafeCallbackUrl(url: string | null): string {
+  if (!url) return "/dashboard";
+  if (url.startsWith("/") && !url.startsWith("//") && !url.startsWith("/\\")) {
+    return url;
+  }
+  return "/dashboard";
+}
+
 function RegisterForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const prefilledEmail = searchParams.get("email") || "";
+  const callbackUrl = getSafeCallbackUrl(searchParams.get("callbackUrl"));
 
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(prefilledEmail);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -81,11 +92,19 @@ function RegisterForm() {
         return;
       }
 
-      // Successful registration - redirect to verify-email prompt
+      // Successful registration - redirect to verify-email or login (preserving callbackUrl)
       if (result.requiresVerification) {
-        router.push(`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+        const verifyUrl =
+          callbackUrl !== "/dashboard"
+            ? `/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}&callbackUrl=${encodeURIComponent(callbackUrl)}`
+            : `/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`;
+        router.push(verifyUrl);
       } else {
-        router.push("/login?registered=true");
+        const loginRedirect =
+          callbackUrl !== "/dashboard"
+            ? `/login?registered=true&email=${encodeURIComponent(email.trim().toLowerCase())}&callbackUrl=${encodeURIComponent(callbackUrl)}`
+            : "/login?registered=true";
+        router.push(loginRedirect);
       }
     } catch (err) {
       console.error("Registration submission error:", err);
@@ -112,7 +131,7 @@ function RegisterForm() {
       )}
 
       {/* Google OAuth Button */}
-      <GoogleButton text="Sign up with Google" />
+      <GoogleButton text="Sign up with Google" callbackUrl={callbackUrl} />
 
       <div className="auth-divider">
         <span>or register with email</span>
@@ -270,7 +289,16 @@ function RegisterForm() {
       </form>
 
       <div className="auth-footer">
-        Already have an account? <Link href="/login">Sign in</Link>
+        Already have an account?{" "}
+        <Link
+          href={
+            callbackUrl !== "/dashboard"
+              ? `/login?email=${encodeURIComponent(email)}&callbackUrl=${encodeURIComponent(callbackUrl)}`
+              : "/login"
+          }
+        >
+          Sign in
+        </Link>
       </div>
     </div>
   );

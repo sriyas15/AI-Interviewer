@@ -25,7 +25,7 @@ function LoginForm() {
   const verified = searchParams.get("verified");
   const reset = searchParams.get("reset");
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(searchParams.get("email") || "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(
