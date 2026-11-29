@@ -183,6 +183,7 @@ model BankQuestion {
   tags           String[]
   expectedTopics String[]
   sampleCode     String?      @db.Text
+  entryPoint     String?      // Explicit function name for Judge0 harness (e.g. "twoSum", "mergeIntervals")
   starterCode    Json?        // e.g. { javascript: "...", python: "..." }
   testCases      Json?        // e.g. [{ input, expectedOutput, isHidden, explanation }]
   rubric         Json?        // Scoring criteria
@@ -311,6 +312,7 @@ model Question {
   expectedTopics String[]
   hints          String[]     @default([])
   hintsRevealed  Int          @default(0)
+  entryPoint     String?      // Explicit function name for Judge0 harness
   starterCode    Json?        // e.g. { javascript: "..." }
   testCases      Json?        // e.g. [{ input, expectedOutput, isHidden, explanation }]
 

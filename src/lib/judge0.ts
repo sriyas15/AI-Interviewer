@@ -75,15 +75,29 @@ export function detectFunctionName(
 }
 
 /**
- * Parses Judge0 stdout into a typed value for strict structural comparison.
+ * Parses Judge0 stdout by extracting the dedicated `__RESULT__:{json}` marker line,
+ * so candidate debug `print()` / `console.log()` calls never break grading.
  */
-function parseJudge0Stdout(stdout: string): any {
+export function parseJudge0Stdout(stdout: string): { value: any; display: string } {
+  const lines = stdout.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line.startsWith("__RESULT__:")) {
+      const payload = line.slice("__RESULT__:".length).trim();
+      try {
+        return { value: JSON.parse(payload), display: payload };
+      } catch {
+        return { value: payload, display: payload };
+      }
+    }
+  }
+
   const trimmed = stdout.trim();
-  if (!trimmed) return "";
+  if (!trimmed) return { value: "", display: "" };
   try {
-    return JSON.parse(trimmed);
+    return { value: JSON.parse(trimmed), display: trimmed };
   } catch {
-    return trimmed;
+    return { value: trimmed, display: trimmed };
   }
 }
 
@@ -127,8 +141,8 @@ def __judge0_harness():
             args = (eval(raw_input),)
 
         res = fn(*args)
-        # Print JSON-serialized result for strict structural comparison
-        print(json.dumps(res, separators=(',', ':')))
+        # Print JSON-serialized result on a marked line so debug print()s do not break grading
+        print(f"__RESULT__:{json.dumps(res, separators=(',', ':'))}")
     except Exception as e:
         print(f"RuntimeError: {e}", file=sys.stderr)
         sys.exit(1)
@@ -165,7 +179,7 @@ try {
   }
 
   const res = fn.apply(null, args);
-  console.log(JSON.stringify(res));
+  console.log("__RESULT__:" + JSON.stringify(res));
 } catch (err) {
   console.error("RuntimeError: " + err);
   process.exit(1);
@@ -300,14 +314,14 @@ export async function executeCodeOnServer(
         const subData = batchResults[idx];
         const rawStdout = (subData?.stdout || "").trim();
         const exitedCleanly = subData?.status?.id === 3;
-        const parsedActual = parseJudge0Stdout(rawStdout);
-        const passed = exitedCleanly && deepEqual(parsedActual, tc.expectedOutput);
+        const parsed = parseJudge0Stdout(rawStdout);
+        const passed = exitedCleanly && deepEqual(parsed.value, tc.expectedOutput);
         if (passed) passedCount++;
 
         return {
           input: tc.input,
           expected: typeof tc.expectedOutput === "string" ? tc.expectedOutput : JSON.stringify(tc.expectedOutput),
-          actual: rawStdout || (subData?.stderr || subData?.compile_output || "").trim(),
+          actual: parsed.display || (subData?.stderr || subData?.compile_output || "").trim(),
           passed,
           isHidden: !!tc.isHidden,
           error: !exitedCleanly

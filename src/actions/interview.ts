@@ -341,6 +341,7 @@ export async function getOrGenerateNextQuestion(interviewId: string) {
     let finalHints = tailoredHints;
     let finalStarterCode = generated.starterCode ? { default: generated.starterCode } : undefined;
     let finalTestCases = generated.testCases;
+    let finalEntryPoint: string | null = null;
 
     // For CODING questions, prioritize drawing from verified question bank questions
     if (generated.type === "CODING") {
@@ -360,6 +361,7 @@ export async function getOrGenerateNextQuestion(interviewId: string) {
         finalTestCases = (matched.testCases as any[]) || [];
         if ((matched as any).context) finalContext = (matched as any).context;
         if ((matched as any).starterCode) finalStarterCode = (matched as any).starterCode;
+        if (matched.entryPoint) finalEntryPoint = matched.entryPoint;
       } else if (!finalTestCases || !Array.isArray(finalTestCases)) {
         // When no verified tests exist (and no bank match), do NOT invent generic/mismatched tests
         finalTestCases = [];
@@ -377,6 +379,7 @@ export async function getOrGenerateNextQuestion(interviewId: string) {
         expectedTopics: finalExpectedTopics,
         hints: finalHints,
         hintsRevealed: 0,
+        entryPoint: finalEntryPoint,
         starterCode: finalStarterCode,
         testCases: finalTestCases ?? undefined,
       },
@@ -622,7 +625,8 @@ export async function submitAnswerAndEvaluate(input: SubmitAnswerInput) {
       const execResult = await executeCodeOnServer(
         code,
         (targetQuestion.testCases as any[]) || [],
-        language || "javascript"
+        language || "javascript",
+        targetQuestion.entryPoint ?? undefined
       );
       verifiedPassed = execResult.passed;
       verifiedTotal = execResult.total;

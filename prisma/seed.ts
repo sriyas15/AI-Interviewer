@@ -62,6 +62,7 @@ async function main() {
       content: "Implement an asynchronous debounce utility in TypeScript that supports execution cancellation and returns a promise for trailing invocations.",
       type: QuestionType.CODING,
       difficulty: Difficulty.MEDIUM,
+      entryPoint: "debounce",
       tags: ["frontend", "javascript", "typescript", "async"],
       expectedTopics: ["Debounce", "Closures", "Promise handling", "Cancellation"],
       hints: [

@@ -253,6 +253,7 @@ export async function startInvitedInterviewAction(token: string) {
             `Analyze edge cases and trade-offs before finalizing your solution.`,
             `Structure your approach clearly and state any key assumptions.`
           ],
+          entryPoint: bq.entryPoint ?? null,
           testCases: (bq as any).testCases ?? undefined,
           context: (bq as any).context ?? null,
         }));
@@ -322,6 +323,7 @@ export async function startInvitedInterviewAction(token: string) {
               context: (q as any).context || null,
               expectedTopics: q.expectedTopics,
               hints: (q as any).hints || [],
+              entryPoint: (q as any).entryPoint || null,
               testCases: (q as any).testCases ?? undefined,
             })),
           },
