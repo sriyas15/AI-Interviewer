@@ -60,6 +60,10 @@ interface ReportData {
 }
 
 interface InterviewReportViewProps {
+  candidate?: {
+    name: string | null;
+    email: string;
+  };
   interview: {
     id: string;
     title: string;
@@ -75,6 +79,7 @@ interface InterviewReportViewProps {
 }
 
 export function InterviewReportView({
+  candidate,
   interview,
   report,
   questions,
@@ -120,6 +125,52 @@ export function InterviewReportView({
             <Printer size={13} />
             <span>Print Report</span>
           </button>
+        </div>
+      </div>
+
+      {/* Candidate & Assessment Details Header (included in Print Report) */}
+      <div className="card-glass p-6 rounded-2xl border border-[var(--surface-border)] shadow-lg">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="space-y-1">
+            <span className="text-[11px] uppercase font-semibold tracking-wider text-[var(--color-primary)]">
+              Technical Assessment Report
+            </span>
+            <h1 className="text-xl font-bold text-[var(--text-primary)]">
+              {candidate?.name || "Candidate"}
+            </h1>
+            {candidate?.email && (
+              <p className="text-xs text-[var(--text-secondary)]">
+                {candidate.email}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+            <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--surface-border)]">
+              <span className="block text-[10px] uppercase tracking-wider text-[var(--text-tertiary)] font-semibold">
+                Position Interviewed
+              </span>
+              <span className="font-semibold text-[var(--text-primary)] mt-0.5 block">
+                {interview.jobRole}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--surface-border)]">
+              <span className="block text-[10px] uppercase tracking-wider text-[var(--text-tertiary)] font-semibold">
+                Difficulty / Title
+              </span>
+              <span className="font-semibold text-[var(--text-primary)] mt-0.5 block">
+                {interview.difficulty} &bull; {interview.title}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--surface-border)] col-span-2 sm:col-span-1">
+              <span className="block text-[10px] uppercase tracking-wider text-[var(--text-tertiary)] font-semibold">
+                Assessment Date
+              </span>
+              <span className="font-semibold text-[var(--text-primary)] mt-0.5 block">
+                {new Date(interview.completedAt || interview.createdAt).toLocaleDateString()}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 

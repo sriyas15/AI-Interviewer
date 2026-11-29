@@ -321,6 +321,10 @@ export default async function InterviewReportPage({ params, searchParams }: Page
       {/* Main Report Body */}
       <div className="setup-body" style={{ maxWidth: "1080px" }}>
         <InterviewReportView
+          candidate={{
+            name: interview.user.name,
+            email: interview.user.email,
+          }}
           interview={{
             id: interview.id,
             title: interview.title,

@@ -437,7 +437,7 @@ export function CodeEditor({
   const passedTestsCount = testResults.filter((r) => r.passed).length;
 
   return (
-    <div className="flex flex-col h-full bg-[#1e1e1e] border border-[var(--surface-border)] rounded-xl overflow-hidden shadow-sm">
+    <div className="flex flex-col w-full bg-[#1e1e1e] border border-[var(--surface-border)] rounded-xl overflow-hidden shadow-sm">
       {/* ─── Top Toolbar ─── */}
       <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-[#333333] select-none text-xs">
         <div className="flex items-center gap-3">
@@ -493,9 +493,9 @@ export function CodeEditor({
       </div>
 
       {/* ─── Monaco Editor Container ─── */}
-      <div className="flex-1 min-h-[300px] relative">
+      <div className="h-[340px] w-full relative">
         <MonacoEditor
-          height="100%"
+          height="340px"
           language={language === "cpp" ? "cpp" : language}
           value={value}
           theme="vs-dark"
