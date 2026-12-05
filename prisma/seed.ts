@@ -6,36 +6,39 @@ const prisma = new PrismaClient();
 async function main() {
   console.log("🌱 Starting database seed...");
 
-  const candidatePasswordHash = await bcrypt.hash("Qwerty@123", 10);
-  const adminPasswordHash = await bcrypt.hash("Admin@123", 10);
+  const candidateEmail = process.env.SEED_CANDIDATE_EMAIL || "candidate@example.com";
+  const candidatePassword = process.env.SEED_CANDIDATE_PASSWORD || "ChangeMeCandidate123!";
+  const adminEmail = process.env.SEED_ADMIN_EMAIL || "admin@example.com";
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || "ChangeMeAdmin123!";
 
-  // 1. Create a dummy candidate user
+  const candidatePasswordHash = await bcrypt.hash(candidatePassword, 10);
+  const adminPasswordHash = await bcrypt.hash(adminPassword, 10);
+
+  // 1. Create a demo candidate user
   const user = await prisma.user.upsert({
-    where: { email: "candidate@example.com" },
+    where: { email: candidateEmail },
     update: {
       passwordHash: candidatePasswordHash,
     },
     create: {
-      email: "sriyas150803@gmail.com",
-      name: "Mohamed",
+      email: candidateEmail,
+      name: "Demo Candidate",
       role: Role.CANDIDATE,
       passwordHash: candidatePasswordHash,
-      image: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
     },
   });
 
   // 1b. Create an admin user for RBAC testing
   const adminUser = await prisma.user.upsert({
-    where: { email: "sriyas1508@gmail.com" },
+    where: { email: adminEmail },
     update: {
       passwordHash: adminPasswordHash,
     },
     create: {
-      email: "sriyas1508@gmail.com",
-      name: "Mohamed Riyas Sr Dev",
+      email: adminEmail,
+      name: "Demo Admin",
       role: Role.ADMIN,
       passwordHash: adminPasswordHash,
-      image: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150",
     },
   });
 
