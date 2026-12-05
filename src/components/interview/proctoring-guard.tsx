@@ -14,9 +14,15 @@ interface ProctoringGuardProps {
   interviewId: string;
   onSecurityWarning?: (warning: string) => void;
   policy?: ProctoringPolicy | null;
+  sharedVideoStream?: MediaStream | null;
 }
 
-export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: ProctoringGuardProps) {
+export function ProctoringGuard({
+  interviewId,
+  onSecurityWarning,
+  policy,
+  sharedVideoStream,
+}: ProctoringGuardProps) {
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
   const [incidentCount, setIncidentCount] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -186,56 +192,103 @@ export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: Proc
     };
   }, [throttledLog, triggerWarning]);
 
-  // 6. Lightweight In-Browser Video Face & Attention Checks (Assessment Mode Only)
+  // 6. Cross-Browser MediaPipe Video Face & Attention Checks (Assessment Mode Only)
   useEffect(() => {
     if (!policy) return; // Disabled in PRACTICE mode
 
     let cancelled = false;
-    let stream: MediaStream | null = null;
+    let ownedStream: MediaStream | null = null;
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let noFaceSince: number | null = null;
     let lookAwaySince: number | null = null;
+    let mediapipeDetector: {
+      detectForVideo: (
+        videoFrame: HTMLVideoElement,
+        timestampMs: number
+      ) => { detections: Array<{ boundingBox?: { originX: number; width: number } }> };
+      close: () => void;
+    } | null = null;
 
     const startFaceMonitor = async () => {
       try {
-        const FaceDetectorCtor = (
-          window as unknown as {
-            FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => {
-              detect: (source: HTMLVideoElement) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
-            };
-          }
-        ).FaceDetector;
-
-        if (!FaceDetectorCtor || !navigator.mediaDevices?.getUserMedia) {
+        // Reuse LiveKit's camera stream when available to avoid opening a duplicate camera
+        let activeStream = sharedVideoStream || null;
+        if (!activeStream && navigator.mediaDevices?.getUserMedia) {
+          ownedStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: 320, height: 240, facingMode: "user" },
+          });
+          activeStream = ownedStream;
+        }
+        if (!activeStream || cancelled) {
+          ownedStream?.getTracks().forEach((t) => t.stop());
           return;
         }
 
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 320, height: 240, facingMode: "user" },
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
+        // Prefer MediaPipe Tasks Vision (works across Chrome, Edge, Firefox, Safari)
+        let nativeDetector: {
+          detect: (source: HTMLVideoElement) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
+        } | null = null;
+
+        try {
+          const vision = await import("@mediapipe/tasks-vision");
+          const fileset = await vision.FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+          );
+          mediapipeDetector = await vision.FaceDetector.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+            },
+            runningMode: "VIDEO",
+          });
+        } catch {
+          // Fallback to experimental browser Shape Detection API if MediaPipe WASM is unreachable
+          const FaceDetectorCtor = (
+            window as unknown as {
+              FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => {
+                detect: (source: HTMLVideoElement) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
+              };
+            }
+          ).FaceDetector;
+          if (FaceDetectorCtor) {
+            nativeDetector = new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 3 });
+          }
+        }
+
+        if (!mediapipeDetector && !nativeDetector) {
+          ownedStream?.getTracks().forEach((t) => t.stop());
           return;
         }
 
         const video = document.createElement("video");
-        video.srcObject = stream;
+        video.srcObject = activeStream;
         video.muted = true;
         video.playsInline = true;
         await video.play().catch(() => {});
 
-        const detector = new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 3 });
-
         intervalId = setInterval(async () => {
           if (cancelled || video.readyState < 2) return;
           try {
-            const faces = await detector.detect(video);
             const now = Date.now();
+            let faceBoxes: Array<{ x: number; width: number }> = [];
 
-            if (faces.length === 0) {
+            if (mediapipeDetector) {
+              const result = mediapipeDetector.detectForVideo(video, performance.now());
+              faceBoxes = (result.detections || []).map((d) => ({
+                x: d.boundingBox?.originX ?? 0,
+                width: d.boundingBox?.width ?? 0,
+              }));
+            } else if (nativeDetector) {
+              const faces = await nativeDetector.detect(video);
+              faceBoxes = faces.map((f) => ({
+                x: f.boundingBox.x,
+                width: f.boundingBox.width,
+              }));
+            }
+
+            if (faceBoxes.length === 0) {
               lookAwaySince = null;
               if (!noFaceSince) noFaceSince = now;
-              // Ignore brief gaps under 4 seconds
               if (now - noFaceSince >= 4000) {
                 throttledLog(
                   "FACE_MISSING",
@@ -245,11 +298,11 @@ export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: Proc
               }
             } else {
               noFaceSince = null;
-              if (faces.length > 1) {
+              if (faceBoxes.length > 1) {
                 if (
                   throttledLog(
                     "MULTIPLE_FACES",
-                    `Multiple faces (${faces.length}) detected in camera frame.`,
+                    `Multiple faces (${faceBoxes.length}) detected in camera frame.`,
                     10000
                   )
                 ) {
@@ -257,8 +310,7 @@ export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: Proc
                 }
               }
 
-              // Check horizontal center alignment as a lightweight attention heuristic
-              const box = faces[0].boundingBox;
+              const box = faceBoxes[0];
               const centerX = (box.x + box.width / 2) / (video.videoWidth || 320);
               if (centerX < 0.2 || centerX > 0.8) {
                 if (!lookAwaySince) lookAwaySince = now;
@@ -287,9 +339,10 @@ export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: Proc
     return () => {
       cancelled = true;
       if (intervalId) clearInterval(intervalId);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
+      mediapipeDetector?.close();
+      if (ownedStream) ownedStream.getTracks().forEach((t) => t.stop());
     };
-  }, [policy, throttledLog, triggerWarning]);
+  }, [policy, sharedVideoStream, throttledLog, triggerWarning]);
 
   return (
     <div className="flex items-center gap-2">
