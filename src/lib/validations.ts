@@ -113,10 +113,19 @@ export const evaluationSchema = z.object({
   shouldFollowUp: z
     .boolean()
     .describe("Whether a follow-up question is needed"),
+  followUpTarget: z
+    .string()
+    .nullable()
+    .optional()
+    .describe("The specific missing or weak expected topic targeted by the follow-up"),
   followUpQuestion: z
     .string()
     .optional()
     .describe("Follow-up question if needed"),
+  coverage: z
+    .record(z.string(), z.enum(["covered", "weak", "missing"]))
+    .optional()
+    .describe("Topic coverage map for each expected topic"),
   modelName: z.string().nullable().optional(),
   promptVersion: z.string().nullable().optional(),
   tokenCount: z.number().nullable().optional(),
