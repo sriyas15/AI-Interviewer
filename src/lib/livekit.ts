@@ -12,6 +12,7 @@ export interface LiveKitConfig {
   apiKey: string;
   apiSecret: string;
   wsUrl: string;
+  publicUrl: string;
   httpUrl: string;
 }
 
@@ -23,8 +24,9 @@ export function getLiveKitConfig(): LiveKitConfig {
   const apiKey = process.env.LIVEKIT_API_KEY?.trim();
   const apiSecret = process.env.LIVEKIT_API_SECRET?.trim();
   const wsUrl = process.env.LIVEKIT_URL?.trim();
+  const publicUrl = process.env.LIVEKIT_PUBLIC_URL?.trim() || wsUrl;
 
-  if (!apiKey || !apiSecret || !wsUrl) {
+  if (!apiKey || !apiSecret || !wsUrl || !publicUrl) {
     throw new Error(
       "LiveKit configuration missing: LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_URL must be set."
     );
@@ -32,7 +34,7 @@ export function getLiveKitConfig(): LiveKitConfig {
 
   const httpUrl = wsUrl.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:");
 
-  return { apiKey, apiSecret, wsUrl, httpUrl };
+  return { apiKey, apiSecret, wsUrl, publicUrl, httpUrl };
 }
 
 /**
