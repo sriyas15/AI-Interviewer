@@ -25,6 +25,7 @@ interface LiveKitAudioSessionProps {
   onInterviewerSpeakingChange?: (isSpeaking: boolean) => void;
   onCandidateSpeakingChange?: (isSpeaking: boolean) => void;
   onCaptionReceived?: (caption: { speaker: "AI" | "CANDIDATE"; text: string }) => void;
+  onLocalVideoStreamReady?: (stream: MediaStream | null) => void;
 }
 
 export function LiveKitAudioSession({
@@ -33,6 +34,7 @@ export function LiveKitAudioSession({
   onInterviewerSpeakingChange,
   onCandidateSpeakingChange,
   onCaptionReceived,
+  onLocalVideoStreamReady,
 }: LiveKitAudioSessionProps) {
   const roomRef = useRef<Room | null>(null);
   const audioContainerRef = useRef<HTMLDivElement | null>(null);
@@ -134,11 +136,16 @@ export function LiveKitAudioSession({
       await lkRoom.localParticipant.setMicrophoneEnabled(true);
       if (enableVideo) {
         try {
-          await lkRoom.localParticipant.setCameraEnabled(true);
+          const camPub = await lkRoom.localParticipant.setCameraEnabled(true);
           setIsCameraOn(true);
+          const mediaTrack = camPub?.track?.mediaStreamTrack;
+          if (mediaTrack && onLocalVideoStreamReady) {
+            onLocalVideoStreamReady(new MediaStream([mediaTrack]));
+          }
         } catch {
           // Camera is optional; continue audio-only if unavailable or denied
           setIsCameraOn(false);
+          onLocalVideoStreamReady?.(null);
         }
       }
 
@@ -156,6 +163,7 @@ export function LiveKitAudioSession({
     onCandidateSpeakingChange,
     onInterviewerSpeakingChange,
     onCaptionReceived,
+    onLocalVideoStreamReady,
   ]);
 
   useEffect(() => {
