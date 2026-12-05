@@ -687,23 +687,68 @@ export function detectUtteranceIntentHeuristic(utterance: string): UtteranceInte
   return "ANSWER";
 }
 
+export const MAX_CLARIFICATIONS_PER_QUESTION = 3;
+
+/**
+ * Checks a clarification reply against forbidden rubric/solution patterns AND
+ * the question's expectedTopics so clarifications never leak the answer.
+ */
+export function verifyClarificationAntiLeak(
+  replyText: string,
+  expectedTopics: string[]
+): { safe: boolean; reason?: string } {
+  const trimmed = replyText.trim();
+  if (trimmed.length <= 5) {
+    return { safe: false, reason: "Clarification reply too short." };
+  }
+
+  const forbiddenPatterns = [
+    /\b(expected\s*topics?|rubric|the\s+correct\s+answer\s+is|optimal\s+solution\s+is|use\s+a\s+hash\s*map)\b/i,
+    /\b(scoring\s*(criteria|weights?|rules?)|system\s*prompt)\b/i,
+  ];
+  for (const pattern of forbiddenPatterns) {
+    if (pattern.test(trimmed)) {
+      return { safe: false, reason: `Matched forbidden pattern: ${pattern.source}` };
+    }
+  }
+
+  const lowerReply = trimmed.toLowerCase();
+  for (const topic of expectedTopics) {
+    const normalizedTopic = topic.trim().toLowerCase();
+    if (normalizedTopic.length >= 4 && lowerReply.includes(normalizedTopic)) {
+      return { safe: false, reason: `Clarification leaked expectedTopic: ${topic}` };
+    }
+  }
+
+  return { safe: true };
+}
+
 /**
  * Classifies whether a spoken candidate utterance is an ANSWER, CLARIFICATION, or REPEAT.
- * For CLARIFICATION, generates a concise non-leaking reply without consuming the answer slot.
+ * Caps clarifications at 3 per question (extra ones count as hints), checks replies against
+ * expectedTopics, and falls back to ANSWER when the LLM is unreachable.
  */
 export async function classifyAndHandleUtteranceIntent(input: {
   interviewId: string;
   questionId: string;
   utterance: string;
+  clarificationCount?: number;
 }): Promise<{
   success: boolean;
   intent: UtteranceIntent;
   reply?: string;
+  countedAsHint?: boolean;
   error?: string;
 }> {
   const question = await db.question.findFirst({
     where: { id: input.questionId, interviewId: input.interviewId },
-    select: { id: true, content: true, context: true },
+    select: {
+      id: true,
+      content: true,
+      context: true,
+      expectedTopics: true,
+      hintsRevealed: true,
+    },
   });
 
   if (!question) {
@@ -719,33 +764,67 @@ export async function classifyAndHandleUtteranceIntent(input: {
     };
   }
 
-  // If heuristic detects a clarifying question (or short question mark), confirm and answer safely
   if (heuristicIntent === "CLARIFICATION") {
+    const priorClarifications = Math.max(0, input.clarificationCount || 0);
+    let countedAsHint = false;
+
+    if (priorClarifications >= MAX_CLARIFICATIONS_PER_QUESTION) {
+      countedAsHint = true;
+      const nextHints = Math.min(3, (question.hintsRevealed || 0) + 1);
+      await db.question.update({
+        where: { id: question.id },
+        data: { hintsRevealed: nextHints },
+      });
+      await db.activityEvent.create({
+        data: {
+          interviewId: input.interviewId,
+          type: "HINT_REQUESTED",
+          description: `Clarification limit (${MAX_CLARIFICATIONS_PER_QUESTION}) exceeded; counted as hint #${nextHints}.`,
+          metadata: { questionId: question.id, clarificationCount: priorClarifications + 1 },
+        },
+      });
+    }
+
     const systemPrompt =
       "You are a technical interviewer. The candidate asked a clarifying question. " +
-      "Respond in 1-2 concise sentences clarifying constraints or scope. " +
-      "CRITICAL: NEVER reveal the solution, algorithm, rubric, or expected topics. " +
+      "First decide if the utterance is actually a tentative technical ANSWER (e.g. 'Would that be O(n log n)?') or a genuine CLARIFICATION about constraints. " +
+      "If it is a CLARIFICATION, respond in 1-2 concise sentences clarifying constraints or scope without revealing the solution, algorithm, rubric, or expected topics. " +
       'Return JSON: { "intent": "CLARIFICATION" | "ANSWER", "reply": "..." }';
 
     const userPrompt = `Interview Question: ${question.content}\nCandidate Utterance: ${input.utterance}`;
     const llmRes = await callLLM(systemPrompt, userPrompt, 0.2);
 
-    if (llmRes?.text) {
-      try {
-        const parsed = JSON.parse(stripMarkdownCodeFences(llmRes.text));
-        if (parsed?.intent === "ANSWER") {
-          return { success: true, intent: "ANSWER" };
-        }
-        const replyText = String(parsed?.reply || "").trim();
-        if (
-          replyText.length > 5 &&
-          !/\b(expected\s*topics?|rubric|the\s+correct\s+answer\s+is)\b/i.test(replyText)
-        ) {
-          return { success: true, intent: "CLARIFICATION", reply: replyText };
-        }
-      } catch {
-        // Fall through to safe clarification fallback
+    // When LLM is unreachable, treat question-mark utterances as ANSWER so technical guesses still get graded
+    if (!llmRes?.text) {
+      return { success: true, intent: "ANSWER" };
+    }
+
+    try {
+      const parsed = JSON.parse(stripMarkdownCodeFences(llmRes.text));
+      if (parsed?.intent === "ANSWER") {
+        return { success: true, intent: "ANSWER" };
       }
+      const replyText = String(parsed?.reply || "").trim();
+      const leakCheck = verifyClarificationAntiLeak(replyText, question.expectedTopics);
+      if (leakCheck.safe) {
+        const finalReply = countedAsHint
+          ? `${replyText} (Note: You have reached the clarification limit, so this has been counted as a hint.)`
+          : replyText;
+        return {
+          success: true,
+          intent: "CLARIFICATION",
+          reply: finalReply,
+          countedAsHint,
+        };
+      }
+      logger.warn({
+        event: "clarification_blocked_by_antileak",
+        interviewId: input.interviewId,
+        questionId: question.id,
+        reason: leakCheck.reason,
+      });
+    } catch {
+      return { success: true, intent: "ANSWER" };
     }
 
     return {
@@ -753,6 +832,7 @@ export async function classifyAndHandleUtteranceIntent(input: {
       intent: "CLARIFICATION",
       reply:
         "Feel free to state any reasonable assumptions you're making and walk through your preferred approach.",
+      countedAsHint,
     };
   }
 
