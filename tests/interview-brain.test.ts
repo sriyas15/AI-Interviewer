@@ -1,5 +1,8 @@
 import assert from "node:assert";
-import { verifyFollowUpAntiLeak } from "../src/lib/interview-brain";
+import {
+  verifyFollowUpAntiLeak,
+  detectUtteranceIntentHeuristic,
+} from "../src/lib/interview-brain";
 import { getLiveKitConfig } from "../src/lib/livekit";
 
 export function runInterviewBrainTests() {
@@ -83,6 +86,22 @@ export function runInterviewBrainTests() {
   if (prevKey !== undefined) process.env.LIVEKIT_API_KEY = prevKey;
   if (prevSecret !== undefined) process.env.LIVEKIT_API_SECRET = prevSecret;
   if (prevUrl !== undefined) process.env.LIVEKIT_URL = prevUrl;
+
+  // 8. Utterance intent heuristic tests (REPEAT vs CLARIFICATION vs ANSWER)
+  assert.strictEqual(
+    detectUtteranceIntentHeuristic("Can you repeat that question please?"),
+    "REPEAT"
+  );
+  assert.strictEqual(
+    detectUtteranceIntentHeuristic("Should I optimize for time complexity or space?"),
+    "CLARIFICATION"
+  );
+  assert.strictEqual(
+    detectUtteranceIntentHeuristic(
+      "I would use a hash map to store seen complements so lookups run in O(1) time."
+    ),
+    "ANSWER"
+  );
 
   console.log("  ✔ All Interview Brain & Follow-Up Verifier Tests Passed!");
 }
