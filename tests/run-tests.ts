@@ -4,6 +4,7 @@ import { runInvitationClaimTests } from "./invitation-claim.test";
 import { runCodeExecutionTests } from "./code-execution.test";
 import { runCodeRunnerTests } from "./code-runner.test";
 import { runIntegrationPipelineTests } from "./pipeline.simulation.test";
+import { runInterviewBrainTests } from "./interview-brain.test";
 
 async function main() {
   console.log("=========================================");
@@ -23,6 +24,8 @@ async function main() {
     await runCodeRunnerTests();
     console.log();
     await runIntegrationPipelineTests();
+    console.log();
+    await runInterviewBrainTests();
     console.log();
 
     const elapsed = Date.now() - start;
