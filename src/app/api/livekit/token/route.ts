@@ -61,7 +61,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { wsUrl } = getLiveKitConfig();
+    const { publicUrl } = getLiveKitConfig();
     const roomName = interview.livekitRoom || `interview-${interview.id}`;
 
     if (!interview.livekitRoom) {
@@ -86,7 +86,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       token,
-      url: wsUrl,
+      url: publicUrl,
       roomName,
       agentDispatched,
     });
