@@ -2,8 +2,9 @@
 AI Interviewer LiveKit Python Agent Worker
 ------------------------------------------
 Joins LiveKit rooms as an autonomous server-side participant.
-Owns real-time VAD, turn-taking, barge-in, streaming STT/TTS, and structured latency logging.
-Delegates all interview state, rubric grading, and follow-up verification to Next.js (/api/agent/*).
+Subscribes to the candidate's audio track, runs Silero VAD + streaming STT,
+supports barge-in interruption, plays a pre-cached filler concurrently with
+evaluation, and delegates all state & scoring to Next.js (/api/agent/*).
 """
 
 import asyncio
@@ -17,12 +18,12 @@ from typing import Any, Optional
 import httpx
 from dotenv import load_dotenv
 from livekit import rtc
-from livekit.agents import AutoSubscribe, JobContext, WorkerOptions, cli
+from livekit.agents import AutoSubscribe, JobContext, WorkerOptions, cli, stt as agents_stt, vad as agents_vad
 from livekit.plugins import deepgram, openai, silero
 
 load_dotenv()
 
-# Structured JSON logging for latency & cost observability
+
 class JsonLogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {
@@ -156,6 +157,17 @@ async def publish_caption(room: rtc.Room, speaker: str, text: str) -> None:
     await room.local_participant.publish_data(payload, reliable=True)
 
 
+def create_stt_plugin():
+    provider = os.environ.get("STT_PROVIDER", "deepgram").lower()
+    if provider == "openai":
+        return openai.STT()
+    return deepgram.STT()
+
+
+def create_tts_plugin():
+    return openai.TTS()
+
+
 async def entrypoint(ctx: JobContext) -> None:
     """
     LiveKit Agent Worker entrypoint.
@@ -180,16 +192,85 @@ async def entrypoint(ctx: JobContext) -> None:
 
     brain = BrainClient(NEXTJS_INTERNAL_URL, AGENT_INTERNAL_SECRET)
     vad = silero.VAD.load()
-    stt = deepgram.STT()
-    tts = openai.TTS()
+    stt = create_stt_plugin()
+    tts = create_tts_plugin()
 
     # Audio output track for AI speech with barge-in support
     audio_source = rtc.AudioSource(24000, 1)
     audio_track = rtc.LocalAudioTrack.create_audio_track("ai-interviewer-voice", audio_source)
     await ctx.room.local_participant.publish_track(audio_track)
 
+    # Pre-cache filler audio frames once so filler playback starts immediately without TTS latency
+    cached_filler_frames: list[rtc.AudioFrame] = []
+    try:
+        async for chunk in tts.synthesize("Got it, one moment."):
+            cached_filler_frames.append(chunk.frame)
+    except Exception as exc:
+        log_event("filler_precache_warning", interview_id=interview_id, error=str(exc))
+
     is_speaking_event = asyncio.Event()
     barge_in_event = asyncio.Event()
+    utterance_queue: asyncio.Queue[tuple[str, datetime, datetime]] = asyncio.Queue()
+
+    async def process_remote_audio_track(track: rtc.Track) -> None:
+        """Streams remote candidate audio frames through Silero VAD and STT."""
+        audio_stream = rtc.AudioStream(track)
+        vad_stream = vad.stream()
+        stt_stream = stt.stream()
+
+        transcript_parts: list[str] = []
+        speech_started_at: Optional[datetime] = None
+
+        async def forward_audio() -> None:
+            async for frame_event in audio_stream:
+                vad_stream.push_frame(frame_event.frame)
+                stt_stream.push_frame(frame_event.frame)
+
+        async def handle_vad() -> None:
+            nonlocal speech_started_at
+            async for vad_event in vad_stream:
+                if vad_event.type == agents_vad.VADEventType.START_OF_SPEECH:
+                    if is_speaking_event.is_set():
+                        barge_in_event.set()
+                    if speech_started_at is None:
+                        speech_started_at = datetime.now(timezone.utc)
+                elif vad_event.type == agents_vad.VADEventType.END_OF_SPEECH:
+                    # Allow STT a brief moment to emit final transcript
+                    await asyncio.sleep(0.25)
+                    combined = " ".join(transcript_parts).strip()
+                    transcript_parts.clear()
+                    ended_at = datetime.now(timezone.utc)
+                    started_at = speech_started_at or ended_at
+                    speech_started_at = None
+                    if combined:
+                        await utterance_queue.put((combined, started_at, ended_at))
+
+        async def handle_stt() -> None:
+            async for stt_event in stt_stream:
+                if stt_event.type == agents_stt.SpeechEventType.FINAL_TRANSCRIPT:
+                    alt = stt_event.alternatives[0] if stt_event.alternatives else None
+                    if alt and alt.text.strip():
+                        transcript_parts.append(alt.text.strip())
+
+        await asyncio.gather(forward_audio(), handle_vad(), handle_stt())
+
+    @ctx.room.on("track_subscribed")
+    def on_track_subscribed(
+        track: rtc.Track,
+        _publication: rtc.RemoteTrackPublication,
+        participant: rtc.RemoteParticipant,
+    ) -> None:
+        if track.kind == rtc.TrackKind.KIND_AUDIO and not participant.identity.startswith("agent"):
+            log_event("candidate_audio_subscribed", interview_id=interview_id, participant=participant.identity)
+            asyncio.create_task(process_remote_audio_track(track))
+
+    async def play_cached_filler() -> None:
+        if not cached_filler_frames:
+            return
+        for frame in cached_filler_frames:
+            if barge_in_event.is_set():
+                break
+            await audio_source.capture_frame(frame)
 
     async def speak(text: str, question_id: Optional[str] = None) -> None:
         started_at = datetime.now(timezone.utc)
@@ -229,7 +310,7 @@ async def entrypoint(ctx: JobContext) -> None:
             "and you can answer naturally or type your response at any time. Let's get started."
         )
 
-        # 2. Main state machine loop
+        # 2. Server-driven interview loop
         while True:
             q_resp = await brain.next_question(interview_id)
             if q_resp.get("isCompleted") or not q_resp.get("question"):
@@ -248,44 +329,49 @@ async def entrypoint(ctx: JobContext) -> None:
             # ASK_QUESTION state
             await speak(question["content"], question_id=question_id)
 
-            follow_up_count = 0
-            active_follow_up_prompt: Optional[str] = None
-            active_follow_up_target: Optional[str] = None
+            # Drain any stale utterances captured while speaking the question
+            while not utterance_queue.empty():
+                utterance_queue.get_nowait()
 
-            while True:
-                # LISTEN state (streaming STT + VAD; LONG_SILENCE disabled during CODING)
-                turn_start = datetime.now(timezone.utc)
-                silence_timeout = 180.0 if is_coding else 12.0
-                captured_text = ""
-
-                # Wait for candidate speech or coding submit
-                # In production livekit-agents, stt.stream() consumes remote participant audio track
-                # and emits final transcript upon VAD end-of-turn.
-                t_listen_start = time.monotonic()
-                await asyncio.sleep(0.1)
-
-                # Monitor for long silence on non-coding questions
-                if not is_coding and not captured_text:
-                    elapsed_wait = time.monotonic() - t_listen_start
-                    if elapsed_wait > silence_timeout:
-                        await brain.log_activity(
-                            interview_id=interview_id,
-                            event_type="LONG_SILENCE",
-                            description=f"Extended silence ({round(elapsed_wait)}s) on question {question_id}",
-                            metadata={"questionId": question_id, "durationSeconds": round(elapsed_wait)},
-                        )
-
-                if not captured_text.strip():
-                    # Candidate may be using typed UI submission path; poll / wait cleanly
-                    await asyncio.sleep(2.0)
+            if is_coding:
+                # Single-owner rule for CODING: browser UI owns code + Judge0 submission.
+                # Agent waits passively until browser advances to next question or completes.
+                while True:
+                    await asyncio.sleep(4.0)
                     latest = await brain.next_question(interview_id)
                     if latest.get("isCompleted") or (
                         latest.get("question") and latest["question"]["id"] != question_id
                     ):
                         break
+                continue
+
+            follow_up_count = 0
+            active_follow_up_prompt: Optional[str] = None
+            active_follow_up_target: Optional[str] = None
+
+            while True:
+                silence_timeout = 15.0
+                try:
+                    captured_text, turn_start, turn_end = await asyncio.wait_for(
+                        utterance_queue.get(),
+                        timeout=silence_timeout,
+                    )
+                except asyncio.TimeoutError:
+                    # Check if candidate submitted via typed fallback in browser
+                    latest = await brain.next_question(interview_id)
+                    if latest.get("isCompleted") or (
+                        latest.get("question") and latest["question"]["id"] != question_id
+                    ):
+                        break
+
+                    await brain.log_activity(
+                        interview_id=interview_id,
+                        event_type="LONG_SILENCE",
+                        description=f"Extended silence ({int(silence_timeout)}s) on question {question_id}",
+                        metadata={"questionId": question_id, "durationSeconds": int(silence_timeout)},
+                    )
                     continue
 
-                turn_end = datetime.now(timezone.utc)
                 await publish_caption(ctx.room, "CANDIDATE", captured_text)
                 await brain.save_transcript_turn(
                     interview_id=interview_id,
@@ -296,20 +382,21 @@ async def entrypoint(ctx: JobContext) -> None:
                     question_id=question_id,
                 )
 
-                # Pre-recorded / immediate filler to hit ~450ms time-to-first-sound
+                # Start Brain evaluation concurrently while playing pre-cached filler audio
                 t_eval_start = time.monotonic()
-                await speak("Got it, one moment.", question_id=question_id)
-
-                # EVALUATE state
-                eval_resp = await brain.submit_answer(
-                    interview_id=interview_id,
-                    question_id=question_id,
-                    content=captured_text,
-                    duration_ms=max(1, int((turn_end - turn_start).total_seconds() * 1000)),
-                    is_follow_up=follow_up_count > 0,
-                    follow_up_prompt=active_follow_up_prompt,
-                    follow_up_target=active_follow_up_target,
+                eval_task = asyncio.create_task(
+                    brain.submit_answer(
+                        interview_id=interview_id,
+                        question_id=question_id,
+                        content=captured_text,
+                        duration_ms=max(1, int((turn_end - turn_start).total_seconds() * 1000)),
+                        is_follow_up=follow_up_count > 0,
+                        follow_up_prompt=active_follow_up_prompt,
+                        follow_up_target=active_follow_up_target,
+                    )
                 )
+                await play_cached_filler()
+                eval_resp = await eval_task
 
                 eval_ms = round((time.monotonic() - t_eval_start) * 1000)
                 log_event(
