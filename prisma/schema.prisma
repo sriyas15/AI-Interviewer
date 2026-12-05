@@ -48,6 +48,15 @@ enum ActivityType {
   WINDOW_BLUR
   SUSPICIOUS_TYPING
   HINT_REQUESTED
+  FACE_MISSING
+  MULTIPLE_FACES
+  LOOK_AWAY
+  LONG_SILENCE
+}
+
+enum TranscriptSpeaker {
+  AI
+  CANDIDATE
 }
 
 enum InvitationStatus {
@@ -249,6 +258,9 @@ model Interview {
   mode             InterviewMode     @default(ASSESSMENT)
   reportStatus     ReportStatus      @default(PENDING)
   transcript       Json?             // Conversational transcript (STT/audio turns)
+  livekitRoom      String?           // LiveKit WebRTC room name
+  recordingConsent Boolean           @default(false)
+  recordingUrl     String?           // Optional LiveKit Egress recording URL
   feedbackReleased Boolean           @default(false)
   hintsUsed        Int               @default(0)
 
@@ -271,6 +283,7 @@ model Interview {
   questions       Question[]
   report          Report?
   activities      ActivityEvent[]
+  transcriptTurns TranscriptTurn[]
   auditLogs       DecisionAuditLog[]
 
   @@index([userId])
@@ -351,16 +364,34 @@ model Response {
 
 /// Follow-up question turns for an interview response
 model FollowUp {
-  id         String   @id @default(cuid())
-  prompt     String   @db.Text
-  answer     String   @db.Text
-  createdAt  DateTime @default(now())
+  id           String   @id @default(cuid())
+  prompt       String   @db.Text
+  answer       String   @db.Text
+  targetTopic  String?
+  coverageJson Json?
+  createdAt    DateTime @default(now())
 
   responseId String
   response   Response @relation(fields: [responseId], references: [id], onDelete: Cascade)
 
   @@index([responseId])
   @@map("follow_ups")
+}
+
+/// Timestamped conversational transcript turns for voice/video interviews
+model TranscriptTurn {
+  id          String            @id @default(cuid())
+  speaker     TranscriptSpeaker
+  text        String            @db.Text
+  startedAt   DateTime
+  endedAt     DateTime
+  questionId  String?
+
+  interviewId String
+  interview   Interview         @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+
+  @@index([interviewId, startedAt])
+  @@map("transcript_turns")
 }
 
 /// AI evaluation of a candidate's response
