@@ -155,10 +155,11 @@ services:
       SMTP_USER: "${SMTP_USER:-}"
       SMTP_PASS: "${SMTP_PASS:-}"
       SMTP_FROM: "${SMTP_FROM:-AI Interviewer <no-reply@ai-interviewer.com>}"
-      LIVEKIT_URL: "${LIVEKIT_URL:-ws://localhost:7880}"
-      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-}"
-      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-}"
-      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-}"
+      LIVEKIT_URL: "${LIVEKIT_URL:-ws://livekit:7880}"
+      LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-devkey}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
+      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-dev-agent-secret-change-me}"
 
   livekit:
     image: livekit/livekit-server:latest
@@ -181,10 +182,10 @@ services:
       - app
     environment:
       LIVEKIT_URL: "ws://livekit:7880"
-      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-}"
-      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-devkey}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
       NEXTJS_INTERNAL_URL: "http://app:3000"
-      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-}"
+      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-dev-agent-secret-change-me}"
       DEEPGRAM_API_KEY: "${DEEPGRAM_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
 
