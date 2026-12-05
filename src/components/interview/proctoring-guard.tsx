@@ -231,14 +231,22 @@ export function ProctoringGuard({
 
         try {
           const vision = await import("@mediapipe/tasks-vision");
-          const fileset = await vision.FilesetResolver.forVisionTasks(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-          );
+          let wasmPath = process.env.NEXT_PUBLIC_MEDIAPIPE_WASM_URL || "/mediapipe/wasm";
+          let modelPath =
+            process.env.NEXT_PUBLIC_MEDIAPIPE_MODEL_URL ||
+            "/mediapipe/models/blaze_face_short_range.tflite";
+
+          // Probe local assets first for offline/privacy-preserving hosting; fall back to CDN if absent
+          const localCheck = await fetch(modelPath, { method: "HEAD" }).catch(() => null);
+          if (!localCheck?.ok) {
+            wasmPath = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+            modelPath =
+              "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+          }
+
+          const fileset = await vision.FilesetResolver.forVisionTasks(wasmPath);
           mediapipeDetector = await vision.FaceDetector.createFromOptions(fileset, {
-            baseOptions: {
-              modelAssetPath:
-                "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-            },
+            baseOptions: { modelAssetPath: modelPath },
             runningMode: "VIDEO",
           });
         } catch {
