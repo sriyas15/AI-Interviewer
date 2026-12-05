@@ -71,7 +71,13 @@ export interface LLMCallResult {
   estimatedCost: number;
 }
 
-async function callLLM(
+export function stripMarkdownCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+export async function callLLM(
   systemPrompt: string,
   userPrompt: string,
   temperature: number = 0.2
@@ -79,60 +85,95 @@ async function callLLM(
   const customBaseUrl = process.env.LLM_BASE_URL?.trim();
   const customApiKey = process.env.LLM_API_KEY?.trim();
   const customModel = process.env.LLM_MODEL?.trim() || "llama-3.3-70b-versatile";
+  const useJsonMode = process.env.LLM_JSON_MODE !== "false";
+  const inputCostPer1M = Number(process.env.LLM_INPUT_COST_PER_1M || 0);
+  const outputCostPer1M = Number(process.env.LLM_OUTPUT_COST_PER_1M || 0);
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
   const startTime = Date.now();
 
   // 0. Try Configurable OpenAI-compatible Endpoint (Groq, OpenRouter, Together, local vLLM, etc.)
   if (customBaseUrl && customApiKey) {
-    try {
-      const endpoint = `${customBaseUrl.replace(/\/+$/, "")}/chat/completions`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${customApiKey}`,
-        },
-        body: JSON.stringify({
-          model: customModel,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-          response_format: { type: "json_object" },
-          temperature,
-        }),
-      });
+    const endpoint = `${customBaseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const payload: Record<string, unknown> = {
+      model: customModel,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      temperature,
+    };
+    if (useJsonMode) {
+      payload.response_format = { type: "json_object" };
+    }
 
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content;
-        if (text) {
-          const promptTokens = data?.usage?.prompt_tokens ?? 0;
-          const completionTokens = data?.usage?.completion_tokens ?? 0;
-          const totalTokens = data?.usage?.total_tokens || promptTokens + completionTokens;
-          logLLMTelemetry({
-            action: "callLLM_custom",
-            model: customModel,
-            promptVersion: "v2.2",
-            durationMs: Date.now() - startTime,
-            tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
-            estimatedCost: 0,
-            success: true,
-          });
-          return {
-            text,
-            modelName: customModel,
-            promptVersion: "v2.2",
-            tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
-            estimatedCost: 0,
-          };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${customApiKey}`,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          const text = data?.choices?.[0]?.message?.content;
+          if (text) {
+            const promptTokens = data?.usage?.prompt_tokens ?? 0;
+            const completionTokens = data?.usage?.completion_tokens ?? 0;
+            const totalTokens = data?.usage?.total_tokens || promptTokens + completionTokens;
+            const estimatedCost =
+              promptTokens || completionTokens
+                ? Number(
+                    (
+                      (promptTokens * inputCostPer1M + completionTokens * outputCostPer1M) /
+                      1_000_000
+                    ).toFixed(6)
+                  )
+                : 0;
+            logLLMTelemetry({
+              action: "callLLM_custom",
+              model: customModel,
+              promptVersion: "v2.2",
+              durationMs: Date.now() - startTime,
+              tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
+              estimatedCost,
+              success: true,
+            });
+            return {
+              text,
+              modelName: customModel,
+              promptVersion: "v2.2",
+              tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
+              estimatedCost,
+            };
+          }
+          break;
         }
-      } else {
-        console.warn("[AI_SERVICE] Custom LLM endpoint returned error status:", res.status);
+
+        const errBody = await res.text().catch(() => "");
+        console.warn(
+          `[AI_SERVICE] Custom LLM (${customModel} @ ${customBaseUrl}) returned ${res.status}: ${errBody.slice(0, 200)}`
+        );
+
+        // Back off and retry once on 429 rate-limit or 503 overload
+        if ((res.status === 429 || res.status === 503) && attempt === 0) {
+          const retryAfterSec = Number(res.headers.get("retry-after") || 0);
+          const backoffMs = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 4000) : 1200;
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        break;
+      } catch (e) {
+        console.warn(`[AI_SERVICE] Custom LLM (${customModel}) error on attempt ${attempt + 1}:`, e);
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
       }
-    } catch (e) {
-      console.warn("[AI_SERVICE] Custom LLM endpoint error, falling back:", e);
     }
   }
 
@@ -368,7 +409,7 @@ Return a JSON object matching this schema:
     const llmResult = await callLLM(ANSWER_EVALUATION_SYSTEM_PROMPT, promptToSend, 0.2);
     if (!llmResult?.text) return null;
     try {
-      const parsed = JSON.parse(llmResult.text);
+      const parsed = JSON.parse(stripMarkdownCodeFences(llmResult.text));
       const validated = evaluationSchema.safeParse(parsed);
       if (validated.success) {
         const boundedScore = Math.max(0, Math.min(10, Math.round(validated.data.score * 10) / 10));
