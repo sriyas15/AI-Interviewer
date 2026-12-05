@@ -95,6 +95,7 @@ export function InterviewRoom({ interview }: InterviewRoomProps) {
   // Accessibility States
   const [highContrast, setHighContrast] = useState<boolean>(false);
   const [liveCaptions, setLiveCaptions] = useState<string>("");
+  const [sharedVideoStream, setSharedVideoStream] = useState<MediaStream | null>(null);
 
   // Autosave Draft Notification (C3)
   const [draftRestored, setDraftRestored] = useState<boolean>(false);
@@ -475,6 +476,7 @@ export function InterviewRoom({ interview }: InterviewRoomProps) {
             onCaptionReceived={({ speaker, text }) =>
               setLiveCaptions(`${speaker === "AI" ? "Interviewer" : "You"}: ${text}`)
             }
+            onLocalVideoStreamReady={setSharedVideoStream}
           />
 
           {/* High Contrast Accessibility Toggle */}
@@ -494,7 +496,11 @@ export function InterviewRoom({ interview }: InterviewRoomProps) {
           </button>
 
           {/* Anti-cheat proctoring guard with fullscreen & throttling (C6 / Policy) */}
-          <ProctoringGuard interviewId={interview.id} policy={interview.mode === "PRACTICE" ? null : proctoringPolicy} />
+          <ProctoringGuard
+            interviewId={interview.id}
+            policy={interview.mode === "PRACTICE" ? null : proctoringPolicy}
+            sharedVideoStream={sharedVideoStream}
+          />
         </div>
       </header>
 
