@@ -62,6 +62,7 @@ export function InterviewLobby({ interview }: InterviewLobbyProps) {
   const [soundTested, setSoundTested] = useState<boolean>(false);
   const [agreedToAiRecording, setAgreedToAiRecording] = useState<boolean>(false);
   const [agreedToProctoring, setAgreedToProctoring] = useState<boolean>(false);
+  const [recordingConsent, setRecordingConsent] = useState<boolean>(false);
   const [isLaunching, setIsLaunching] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -220,7 +221,7 @@ export function InterviewLobby({ interview }: InterviewLobbyProps) {
     setIsLaunching(true);
 
     try {
-      const result = await startInterviewSession(interview.id);
+      const result = await startInterviewSession(interview.id, { recordingConsent });
 
       if (!result.success) {
         setError(result.error || "Unable to start session.");
@@ -500,7 +501,7 @@ export function InterviewLobby({ interview }: InterviewLobbyProps) {
                 <span>AI-Run Autonomous Interview Notice</span>
               </div>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                This interview is conducted by an artificial intelligence interviewer. Responses, verbal transcripts, submitted code, and proctoring activity will be recorded and delivered to the recruiter for human hiring review.
+                This interview is conducted by an artificial intelligence interviewer. Responses, verbal transcripts, submitted code, and proctoring activity are retained for up to 90 days for recruiter review. You may request deletion anytime from your Settings page.
               </p>
             </div>
 
@@ -525,7 +526,7 @@ export function InterviewLobby({ interview }: InterviewLobbyProps) {
                   className="mt-0.5 rounded border-[var(--surface-border)] bg-[var(--bg-secondary)] text-[var(--color-primary)] focus:ring-[var(--color-primary)]"
                 />
                 <span className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  I understand this interview is AI-run and consent to recording my verbal answers, submitted code, and evaluation logs for review.
+                  I understand this interview is AI-run and consent to capturing my verbal transcript, submitted code, and evaluation logs for review.
                 </span>
               </label>
 
@@ -538,6 +539,18 @@ export function InterviewLobby({ interview }: InterviewLobbyProps) {
                 />
                 <span className="text-xs text-[var(--text-secondary)] leading-relaxed">
                   I agree to proctoring guidelines: maintaining fullscreen mode, no unauthorized tab switching, and solving problems independently.
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={recordingConsent}
+                  onChange={(e) => setRecordingConsent(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--surface-border)] bg-[var(--bg-secondary)] text-[var(--color-primary)] focus:ring-[var(--color-primary)]"
+                />
+                <span className="text-xs text-[var(--text-tertiary)] leading-relaxed">
+                  <strong className="text-[var(--text-secondary)]">Optional:</strong> I consent to audio/video session recording (LiveKit Egress) for recruiter playback of flagged moments.
                 </span>
               </label>
             </div>
