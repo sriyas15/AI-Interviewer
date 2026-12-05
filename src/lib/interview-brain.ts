@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import {
   generateInterviewQuestion,
   evaluateCandidateAnswer,
+  callLLM,
+  stripMarkdownCodeFences,
 } from "@/lib/ai/service";
 import {
   calculateHintPenalty,
@@ -651,4 +653,108 @@ export async function completeInterviewFromAgent(interviewId: string) {
 
   await enqueueReportGeneration(interview.id);
   return { success: true as const };
+}
+
+export type UtteranceIntent = "ANSWER" | "CLARIFICATION" | "REPEAT";
+
+/**
+ * Fast deterministic intent check for obvious repeat or short clarifying questions
+ * so candidates aren't penalized for asking "Can you repeat that?".
+ */
+export function detectUtteranceIntentHeuristic(utterance: string): UtteranceIntent {
+  const normalized = utterance.trim().toLowerCase();
+  if (!normalized) return "ANSWER";
+
+  const repeatPatterns = [
+    /\b(repeat|say that again|come again|didn'?t catch|missed (that|the question)|pardon|re-?read)\b/i,
+  ];
+  if (normalized.split(/\s+/).length <= 14 && repeatPatterns.some((p) => p.test(normalized))) {
+    return "REPEAT";
+  }
+
+  const clarificationStarters = [
+    /^(can|could|should|do|does|is|are|may|would|will)\s+(i|you|we|this|the)\b/i,
+    /\b(clarify|clarification|what do you mean|by that|assuming|assumption|constraints?|edge cases?)\b/i,
+  ];
+  if (
+    normalized.endsWith("?") &&
+    normalized.split(/\s+/).length <= 24 &&
+    clarificationStarters.some((p) => p.test(normalized))
+  ) {
+    return "CLARIFICATION";
+  }
+
+  return "ANSWER";
+}
+
+/**
+ * Classifies whether a spoken candidate utterance is an ANSWER, CLARIFICATION, or REPEAT.
+ * For CLARIFICATION, generates a concise non-leaking reply without consuming the answer slot.
+ */
+export async function classifyAndHandleUtteranceIntent(input: {
+  interviewId: string;
+  questionId: string;
+  utterance: string;
+}): Promise<{
+  success: boolean;
+  intent: UtteranceIntent;
+  reply?: string;
+  error?: string;
+}> {
+  const question = await db.question.findFirst({
+    where: { id: input.questionId, interviewId: input.interviewId },
+    select: { id: true, content: true, context: true },
+  });
+
+  if (!question) {
+    return { success: false, intent: "ANSWER", error: "Question not found" };
+  }
+
+  const heuristicIntent = detectUtteranceIntentHeuristic(input.utterance);
+  if (heuristicIntent === "REPEAT") {
+    return {
+      success: true,
+      intent: "REPEAT",
+      reply: `Sure, here is the question again: ${question.content}`,
+    };
+  }
+
+  // If heuristic detects a clarifying question (or short question mark), confirm and answer safely
+  if (heuristicIntent === "CLARIFICATION") {
+    const systemPrompt =
+      "You are a technical interviewer. The candidate asked a clarifying question. " +
+      "Respond in 1-2 concise sentences clarifying constraints or scope. " +
+      "CRITICAL: NEVER reveal the solution, algorithm, rubric, or expected topics. " +
+      'Return JSON: { "intent": "CLARIFICATION" | "ANSWER", "reply": "..." }';
+
+    const userPrompt = `Interview Question: ${question.content}\nCandidate Utterance: ${input.utterance}`;
+    const llmRes = await callLLM(systemPrompt, userPrompt, 0.2);
+
+    if (llmRes?.text) {
+      try {
+        const parsed = JSON.parse(stripMarkdownCodeFences(llmRes.text));
+        if (parsed?.intent === "ANSWER") {
+          return { success: true, intent: "ANSWER" };
+        }
+        const replyText = String(parsed?.reply || "").trim();
+        if (
+          replyText.length > 5 &&
+          !/\b(expected\s*topics?|rubric|the\s+correct\s+answer\s+is)\b/i.test(replyText)
+        ) {
+          return { success: true, intent: "CLARIFICATION", reply: replyText };
+        }
+      } catch {
+        // Fall through to safe clarification fallback
+      }
+    }
+
+    return {
+      success: true,
+      intent: "CLARIFICATION",
+      reply:
+        "Feel free to state any reasonable assumptions you're making and walk through your preferred approach.",
+    };
+  }
+
+  return { success: true, intent: "ANSWER" };
 }
