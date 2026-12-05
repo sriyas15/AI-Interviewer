@@ -3,8 +3,9 @@ AI Interviewer LiveKit Python Agent Worker
 ------------------------------------------
 Joins LiveKit rooms as an autonomous server-side participant.
 Subscribes to the candidate's audio track, runs Silero VAD + streaming STT,
-supports barge-in interruption, plays a pre-cached filler concurrently with
-evaluation, and delegates all state & scoring to Next.js (/api/agent/*).
+buffers mid-answer pauses, preserves barge-in speech, classifies intent
+(answer vs. clarification vs. repeat), plays a pre-cached filler concurrently
+with evaluation, and handles Brain API errors gracefully.
 """
 
 import asyncio
@@ -53,7 +54,7 @@ AGENT_INTERNAL_SECRET = os.environ.get("AGENT_INTERNAL_SECRET", "")
 
 
 class BrainClient:
-    """HTTP client for Next.js Interview Brain internal APIs."""
+    """Resilient HTTP client for Next.js Interview Brain internal APIs."""
 
     def __init__(self, base_url: str, secret: str) -> None:
         if not secret:
@@ -68,14 +69,47 @@ class BrainClient:
     async def close(self) -> None:
         await self.client.aclose()
 
+    async def _post_with_retry(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                resp = await self.client.post(url, headers=self.headers, json=payload)
+                if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                resp.raise_for_status()
+                return resp.json()
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(0.8)
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        raise RuntimeError(f"Unexpected retry failure calling {path}")
+
     async def next_question(self, interview_id: str) -> dict[str, Any]:
-        resp = await self.client.post(
-            f"{self.base_url}/api/agent/next-question",
-            headers=self.headers,
-            json={"interviewId": interview_id},
+        return await self._post_with_retry(
+            "/api/agent/next-question",
+            {"interviewId": interview_id},
         )
-        resp.raise_for_status()
-        return resp.json()
+
+    async def classify_intent(
+        self,
+        interview_id: str,
+        question_id: str,
+        utterance: str,
+    ) -> dict[str, Any]:
+        return await self._post_with_retry(
+            "/api/agent/intent",
+            {
+                "interviewId": interview_id,
+                "questionId": question_id,
+                "utterance": utterance,
+            },
+        )
 
     async def submit_answer(
         self,
@@ -87,10 +121,9 @@ class BrainClient:
         follow_up_prompt: Optional[str] = None,
         follow_up_target: Optional[str] = None,
     ) -> dict[str, Any]:
-        resp = await self.client.post(
-            f"{self.base_url}/api/agent/submit-answer",
-            headers=self.headers,
-            json={
+        return await self._post_with_retry(
+            "/api/agent/submit-answer",
+            {
                 "interviewId": interview_id,
                 "questionId": question_id,
                 "content": content,
@@ -100,8 +133,6 @@ class BrainClient:
                 "followUpTarget": follow_up_target,
             },
         )
-        resp.raise_for_status()
-        return resp.json()
 
     async def save_transcript_turn(
         self,
@@ -112,18 +143,20 @@ class BrainClient:
         ended_at: datetime,
         question_id: Optional[str] = None,
     ) -> None:
-        await self.client.post(
-            f"{self.base_url}/api/agent/transcript",
-            headers=self.headers,
-            json={
-                "interviewId": interview_id,
-                "speaker": speaker,
-                "text": text,
-                "startedAt": started_at.isoformat(),
-                "endedAt": ended_at.isoformat(),
-                "questionId": question_id,
-            },
-        )
+        try:
+            await self._post_with_retry(
+                "/api/agent/transcript",
+                {
+                    "interviewId": interview_id,
+                    "speaker": speaker,
+                    "text": text,
+                    "startedAt": started_at.isoformat(),
+                    "endedAt": ended_at.isoformat(),
+                    "questionId": question_id,
+                },
+            )
+        except Exception as exc:
+            log_event("transcript_save_failed", interview_id=interview_id, error=str(exc))
 
     async def log_activity(
         self,
@@ -132,23 +165,27 @@ class BrainClient:
         description: str,
         metadata: Optional[dict[str, Any]] = None,
     ) -> None:
-        await self.client.post(
-            f"{self.base_url}/api/agent/activity",
-            headers=self.headers,
-            json={
-                "interviewId": interview_id,
-                "type": event_type,
-                "description": description,
-                "metadata": metadata or {},
-            },
-        )
+        try:
+            await self._post_with_retry(
+                "/api/agent/activity",
+                {
+                    "interviewId": interview_id,
+                    "type": event_type,
+                    "description": description,
+                    "metadata": metadata or {},
+                },
+            )
+        except Exception as exc:
+            log_event("activity_log_failed", interview_id=interview_id, error=str(exc))
 
     async def complete_interview(self, interview_id: str) -> None:
-        await self.client.post(
-            f"{self.base_url}/api/agent/complete",
-            headers=self.headers,
-            json={"interviewId": interview_id},
-        )
+        try:
+            await self._post_with_retry(
+                "/api/agent/complete",
+                {"interviewId": interview_id},
+            )
+        except Exception as exc:
+            log_event("complete_interview_failed", interview_id=interview_id, error=str(exc))
 
 
 async def publish_caption(room: rtc.Room, speaker: str, text: str) -> None:
@@ -171,7 +208,7 @@ def create_tts_plugin():
 async def entrypoint(ctx: JobContext) -> None:
     """
     LiveKit Agent Worker entrypoint.
-    Orchestrates: GREETING -> ASK_QUESTION -> LISTEN -> EVALUATE -> FOLLOW_UP / CLOSING.
+    Orchestrates: GREETING -> ASK_QUESTION -> LISTEN -> INTENT/EVALUATE -> FOLLOW_UP / CLOSING.
     """
     metadata_raw = ctx.job.metadata or "{}"
     try:
@@ -210,6 +247,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     is_speaking_event = asyncio.Event()
     barge_in_event = asyncio.Event()
+    candidate_speaking_event = asyncio.Event()
     utterance_queue: asyncio.Queue[tuple[str, datetime, datetime]] = asyncio.Queue()
 
     async def process_remote_audio_track(track: rtc.Track) -> None:
@@ -220,6 +258,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
         transcript_parts: list[str] = []
         speech_started_at: Optional[datetime] = None
+        stt_final_event = asyncio.Event()
 
         async def forward_audio() -> None:
             async for frame_event in audio_stream:
@@ -230,13 +269,20 @@ async def entrypoint(ctx: JobContext) -> None:
             nonlocal speech_started_at
             async for vad_event in vad_stream:
                 if vad_event.type == agents_vad.VADEventType.START_OF_SPEECH:
+                    candidate_speaking_event.set()
+                    stt_final_event.clear()
                     if is_speaking_event.is_set():
                         barge_in_event.set()
                     if speech_started_at is None:
                         speech_started_at = datetime.now(timezone.utc)
                 elif vad_event.type == agents_vad.VADEventType.END_OF_SPEECH:
-                    # Allow STT a brief moment to emit final transcript
-                    await asyncio.sleep(0.25)
+                    candidate_speaking_event.clear()
+                    # Wait for STT final transcript event (with timeout) instead of blind sleep
+                    if not transcript_parts:
+                        try:
+                            await asyncio.wait_for(stt_final_event.wait(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            pass
                     combined = " ".join(transcript_parts).strip()
                     transcript_parts.clear()
                     ended_at = datetime.now(timezone.utc)
@@ -251,6 +297,7 @@ async def entrypoint(ctx: JobContext) -> None:
                     alt = stt_event.alternatives[0] if stt_event.alternatives else None
                     if alt and alt.text.strip():
                         transcript_parts.append(alt.text.strip())
+                    stt_final_event.set()
 
         await asyncio.gather(forward_audio(), handle_vad(), handle_stt())
 
@@ -303,6 +350,33 @@ async def entrypoint(ctx: JobContext) -> None:
                 question_id=question_id,
             )
 
+    async def collect_full_turn(
+        silence_timeout_s: float,
+        pause_window_s: float,
+    ) -> Optional[tuple[str, datetime, datetime]]:
+        """
+        Waits for candidate speech, then buffers mid-answer pauses up to pause_window_s
+        so thinking pauses do not prematurely submit half an answer.
+        """
+        first_chunk = await asyncio.wait_for(utterance_queue.get(), timeout=silence_timeout_s)
+        parts = [first_chunk[0]]
+        turn_start = first_chunk[1]
+        turn_end = first_chunk[2]
+
+        while True:
+            try:
+                next_chunk = await asyncio.wait_for(utterance_queue.get(), timeout=pause_window_s)
+                parts.append(next_chunk[0])
+                turn_end = next_chunk[2]
+            except asyncio.TimeoutError:
+                if candidate_speaking_event.is_set():
+                    # Candidate started speaking again right as pause window expired; wait for them to finish
+                    continue
+                break
+
+        combined = " ".join(parts).strip()
+        return (combined, turn_start, turn_end) if combined else None
+
     try:
         # 1. GREETING state
         await speak(
@@ -312,7 +386,15 @@ async def entrypoint(ctx: JobContext) -> None:
 
         # 2. Server-driven interview loop
         while True:
-            q_resp = await brain.next_question(interview_id)
+            try:
+                q_resp = await brain.next_question(interview_id)
+            except Exception as exc:
+                log_event("next_question_error", interview_id=interview_id, error=str(exc))
+                await speak(
+                    "I hit a brief connection issue loading the next question. Please check the screen or refresh."
+                )
+                break
+
             if q_resp.get("isCompleted") or not q_resp.get("question"):
                 await speak(
                     "Thank you for your time today. Your interview is now complete and your responses "
@@ -325,20 +407,23 @@ async def entrypoint(ctx: JobContext) -> None:
             question_id = question["id"]
             question_type = question.get("type", "TECHNICAL")
             is_coding = question_type == "CODING"
+            pause_window_s = 3.5 if question_type in ("TECHNICAL", "SYSTEM_DESIGN") else 2.5
+
+            # Drain stale utterances BEFORE asking the question so barge-in answers are preserved
+            while not utterance_queue.empty():
+                utterance_queue.get_nowait()
 
             # ASK_QUESTION state
             await speak(question["content"], question_id=question_id)
 
-            # Drain any stale utterances captured while speaking the question
-            while not utterance_queue.empty():
-                utterance_queue.get_nowait()
-
             if is_coding:
                 # Single-owner rule for CODING: browser UI owns code + Judge0 submission.
-                # Agent waits passively until browser advances to next question or completes.
                 while True:
                     await asyncio.sleep(4.0)
-                    latest = await brain.next_question(interview_id)
+                    try:
+                        latest = await brain.next_question(interview_id)
+                    except Exception:
+                        continue
                     if latest.get("isCompleted") or (
                         latest.get("question") and latest["question"]["id"] != question_id
                     ):
@@ -352,17 +437,20 @@ async def entrypoint(ctx: JobContext) -> None:
             while True:
                 silence_timeout = 15.0
                 try:
-                    captured_text, turn_start, turn_end = await asyncio.wait_for(
-                        utterance_queue.get(),
-                        timeout=silence_timeout,
-                    )
+                    collected = await collect_full_turn(silence_timeout, pause_window_s)
+                    if not collected:
+                        continue
+                    captured_text, turn_start, turn_end = collected
                 except asyncio.TimeoutError:
                     # Check if candidate submitted via typed fallback in browser
-                    latest = await brain.next_question(interview_id)
-                    if latest.get("isCompleted") or (
-                        latest.get("question") and latest["question"]["id"] != question_id
-                    ):
-                        break
+                    try:
+                        latest = await brain.next_question(interview_id)
+                        if latest.get("isCompleted") or (
+                            latest.get("question") and latest["question"]["id"] != question_id
+                        ):
+                            break
+                    except Exception:
+                        pass
 
                     await brain.log_activity(
                         interview_id=interview_id,
@@ -382,6 +470,16 @@ async def entrypoint(ctx: JobContext) -> None:
                     question_id=question_id,
                 )
 
+                # Check utterance intent (ANSWER vs. CLARIFICATION vs. REPEAT) before grading
+                try:
+                    intent_resp = await brain.classify_intent(interview_id, question_id, captured_text)
+                    intent = intent_resp.get("intent", "ANSWER")
+                    if intent in ("REPEAT", "CLARIFICATION") and intent_resp.get("reply"):
+                        await speak(intent_resp["reply"], question_id=question_id)
+                        continue
+                except Exception as exc:
+                    log_event("intent_check_failed", interview_id=interview_id, error=str(exc))
+
                 # Start Brain evaluation concurrently while playing pre-cached filler audio
                 t_eval_start = time.monotonic()
                 eval_task = asyncio.create_task(
@@ -396,7 +494,33 @@ async def entrypoint(ctx: JobContext) -> None:
                     )
                 )
                 await play_cached_filler()
-                eval_resp = await eval_task
+
+                try:
+                    eval_resp = await eval_task
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+                    log_event(
+                        "submit_answer_http_error",
+                        interview_id=interview_id,
+                        question_id=question_id,
+                        status_code=status_code,
+                    )
+                    if status_code == 408:
+                        await speak("The assessment time limit has been reached. Your responses have been submitted.")
+                        return
+                    if status_code == 409:
+                        # Already submitted (e.g. via browser typed fallback); advance cleanly
+                        break
+                    await speak(
+                        "I ran into a brief connection issue saving your answer. Please feel free to type it in the editor or continue."
+                    )
+                    break
+                except Exception as exc:
+                    log_event("submit_answer_error", interview_id=interview_id, error=str(exc))
+                    await speak(
+                        "I ran into a brief connection issue saving your answer. Please feel free to type it in the editor or continue."
+                    )
+                    break
 
                 eval_ms = round((time.monotonic() - t_eval_start) * 1000)
                 log_event(
