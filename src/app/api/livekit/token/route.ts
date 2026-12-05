@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { db } from "@/lib/db";
-import { createLiveKitToken } from "@/lib/livekit";
+import {
+  createLiveKitToken,
+  dispatchInterviewAgent,
+  getLiveKitConfig,
+} from "@/lib/livekit";
 import { rateLimit } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
@@ -12,19 +16,31 @@ export async function POST(req: Request) {
     }
 
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-    const limiter = await rateLimit(`livekit:${session.user.id}:${ip}`, { limit: 20, windowMs: 60000 });
+    const limiter = await rateLimit(`livekit:${session.user.id}:${ip}`, {
+      limit: 20,
+      windowMs: 60000,
+    });
     if (!limiter.success) {
-      return NextResponse.json({ error: "Rate limit exceeded. Please wait a moment." }, { status: 429 });
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Please wait a moment." },
+        { status: 429 }
+      );
     }
 
-    const { interviewId } = await req.json();
+    const body = await req.json().catch(() => null);
+    const interviewId = body?.interviewId;
     if (!interviewId || typeof interviewId !== "string") {
       return NextResponse.json({ error: "Invalid interview ID" }, { status: 400 });
     }
 
     const interview = await db.interview.findUnique({
       where: { id: interviewId },
-      select: { id: true, userId: true, status: true },
+      select: {
+        id: true,
+        userId: true,
+        status: true,
+        livekitRoom: true,
+      },
     });
 
     if (!interview) {
@@ -32,10 +48,29 @@ export async function POST(req: Request) {
     }
 
     if (interview.userId !== session.user.id && session.user.role !== "ADMIN") {
-      return NextResponse.json({ error: "Forbidden: Not your interview session" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Forbidden: Not your interview session" },
+        { status: 403 }
+      );
     }
 
-    const roomName = `interview-${interview.id}`;
+    if (interview.status === "COMPLETED" || interview.status === "CANCELLED") {
+      return NextResponse.json(
+        { error: "Interview session is already closed" },
+        { status: 409 }
+      );
+    }
+
+    const { wsUrl } = getLiveKitConfig();
+    const roomName = interview.livekitRoom || `interview-${interview.id}`;
+
+    if (!interview.livekitRoom) {
+      await db.interview.update({
+        where: { id: interview.id },
+        data: { livekitRoom: roomName },
+      });
+    }
+
     const participantIdentity = `candidate-${session.user.id}`;
     const participantName = session.user.name || "Candidate";
 
@@ -46,15 +81,18 @@ export async function POST(req: Request) {
       isAiAgent: false,
     });
 
-    const livekitUrl = process.env.LIVEKIT_URL || "wss://demo.livekit.cloud";
+    const agentDispatched = await dispatchInterviewAgent(roomName, interview.id);
 
     return NextResponse.json({
       success: true,
       token,
-      url: livekitUrl,
+      url: wsUrl,
       roomName,
+      agentDispatched,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to issue token" }, { status: 500 });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to issue token";
+    const status = message.includes("LiveKit configuration missing") ? 503 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }
