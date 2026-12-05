@@ -16,16 +16,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Forbidden: Invalid agent secret" }, { status: 403 });
   }
 
-  const limiter = await rateLimit("agent:activity", { limit: 120, windowMs: 60000 });
-  if (!limiter.success) {
-    return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
-  }
-
   const body = await req.json().catch(() => null);
   const { interviewId, type, description, metadata } = body || {};
 
   if (!interviewId || !ALLOWED_AGENT_ACTIVITY_TYPES.includes(type)) {
     return NextResponse.json({ error: "Invalid activity event payload" }, { status: 400 });
+  }
+
+  const limiter = await rateLimit(`agent:activity:${interviewId}`, {
+    limit: 120,
+    windowMs: 60000,
+  });
+  if (!limiter.success) {
+    return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }
 
   await db.activityEvent.create({
