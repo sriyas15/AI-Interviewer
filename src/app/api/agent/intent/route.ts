@@ -11,7 +11,7 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json().catch(() => null);
-  const { interviewId, questionId, utterance } = body || {};
+  const { interviewId, questionId, utterance, clarificationCount } = body || {};
 
   if (!interviewId || !questionId || typeof utterance !== "string") {
     return NextResponse.json(
@@ -32,6 +32,7 @@ export async function POST(req: Request) {
     interviewId,
     questionId,
     utterance,
+    clarificationCount: typeof clarificationCount === "number" ? clarificationCount : 0,
   });
 
   if (!result.success) {
