@@ -76,9 +76,65 @@ async function callLLM(
   userPrompt: string,
   temperature: number = 0.2
 ): Promise<LLMCallResult | null> {
+  const customBaseUrl = process.env.LLM_BASE_URL?.trim();
+  const customApiKey = process.env.LLM_API_KEY?.trim();
+  const customModel = process.env.LLM_MODEL?.trim() || "llama-3.3-70b-versatile";
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
   const startTime = Date.now();
+
+  // 0. Try Configurable OpenAI-compatible Endpoint (Groq, OpenRouter, Together, local vLLM, etc.)
+  if (customBaseUrl && customApiKey) {
+    try {
+      const endpoint = `${customBaseUrl.replace(/\/+$/, "")}/chat/completions`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${customApiKey}`,
+        },
+        body: JSON.stringify({
+          model: customModel,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          response_format: { type: "json_object" },
+          temperature,
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content;
+        if (text) {
+          const promptTokens = data?.usage?.prompt_tokens ?? 0;
+          const completionTokens = data?.usage?.completion_tokens ?? 0;
+          const totalTokens = data?.usage?.total_tokens || promptTokens + completionTokens;
+          logLLMTelemetry({
+            action: "callLLM_custom",
+            model: customModel,
+            promptVersion: "v2.2",
+            durationMs: Date.now() - startTime,
+            tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
+            estimatedCost: 0,
+            success: true,
+          });
+          return {
+            text,
+            modelName: customModel,
+            promptVersion: "v2.2",
+            tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
+            estimatedCost: 0,
+          };
+        }
+      } else {
+        console.warn("[AI_SERVICE] Custom LLM endpoint returned error status:", res.status);
+      }
+    } catch (e) {
+      console.warn("[AI_SERVICE] Custom LLM endpoint error, falling back:", e);
+    }
+  }
 
   // 1. Try Gemini
   if (geminiKey) {
@@ -301,19 +357,20 @@ Return a JSON object matching this schema:
   "feedback": "Detailed constructive evaluation of the answer",
   "strengths": ["Demonstrated strength 1", "Demonstrated strength 2"],
   "weaknesses": ["Improvement area 1", "Improvement area 2"],
-  "shouldFollowUp": boolean (true if answer was incomplete or invites a deep dive),
-  "followUpQuestion": "Optional follow-up question if shouldFollowUp is true"
+  "coverage": { "<expectedTopic>": "covered" | "weak" | "missing" },
+  "shouldFollowUp": boolean (true if a topic is missing/weak and invites a deep dive),
+  "followUpTarget": "Exact expectedTopic marked weak or missing, or null",
+  "followUpQuestion": "Optional follow-up question targeting followUpTarget if shouldFollowUp is true"
 }
 `;
 
-  const llmResult = await callLLM(ANSWER_EVALUATION_SYSTEM_PROMPT, userPrompt, 0.2);
-
-  if (llmResult?.text) {
+  const tryEvaluateOnce = async (promptToSend: string): Promise<EvaluationOutput | null> => {
+    const llmResult = await callLLM(ANSWER_EVALUATION_SYSTEM_PROMPT, promptToSend, 0.2);
+    if (!llmResult?.text) return null;
     try {
       const parsed = JSON.parse(llmResult.text);
       const validated = evaluationSchema.safeParse(parsed);
       if (validated.success) {
-        // Enforce strict numerical bounds [0.0, 10.0]
         const boundedScore = Math.max(0, Math.min(10, Math.round(validated.data.score * 10) / 10));
         return {
           ...validated.data,
@@ -325,8 +382,24 @@ Return a JSON object matching this schema:
         };
       }
     } catch {
-      console.warn("[AI_SERVICE] Failed to parse LLM evaluation JSON, using fallback.");
+      // Caller will retry once on invalid JSON
     }
+    return null;
+  };
+
+  // First attempt + 1x retry on malformed JSON / Zod failure
+  const firstAttempt = await tryEvaluateOnce(userPrompt);
+  if (firstAttempt) return firstAttempt;
+
+  if (
+    process.env.LLM_BASE_URL ||
+    process.env.GEMINI_API_KEY ||
+    process.env.OPENAI_API_KEY
+  ) {
+    console.warn("[AI_SERVICE] Evaluation JSON validation failed; retrying once.");
+    const retryPrompt = `${userPrompt}\n\nIMPORTANT: Your previous response was not valid JSON matching the schema. Return ONLY valid JSON with all required fields.`;
+    const retryAttempt = await tryEvaluateOnce(retryPrompt);
+    if (retryAttempt) return retryAttempt;
   }
 
   // Fallback Evaluation (Explicit heuristic indicator when keys are not configured, Item 6)
