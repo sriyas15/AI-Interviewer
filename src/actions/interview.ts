@@ -185,7 +185,8 @@ export async function requestHintAction(input: {
 }
 
 export async function startInterviewSession(
-  interviewId: string
+  interviewId: string,
+  options?: { recordingConsent?: boolean }
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const session = await auth();
@@ -214,6 +215,7 @@ export async function startInterviewSession(
         data: {
           status: "IN_PROGRESS",
           startedAt: new Date(),
+          recordingConsent: Boolean(options?.recordingConsent),
         },
       });
     }
@@ -334,7 +336,7 @@ export async function getOrGenerateNextQuestion(interviewId: string) {
       `Provide concrete architectural or practical implementation details.`
     ];
 
-    let finalType = generated.type;
+    const finalType = generated.type;
     let finalContent = generated.content;
     let finalContext = generated.context || null;
     let finalExpectedTopics = generated.expectedTopics;
@@ -729,7 +731,18 @@ export async function submitAnswerAndEvaluate(input: SubmitAnswerInput) {
 
 interface LogActivityInput {
   interviewId: string;
-  type: "TAB_SWITCH" | "COPY" | "PASTE" | "FULLSCREEN_EXIT" | "WINDOW_BLUR" | "SUSPICIOUS_TYPING" | "HINT_REQUESTED";
+  type:
+    | "TAB_SWITCH"
+    | "COPY"
+    | "PASTE"
+    | "FULLSCREEN_EXIT"
+    | "WINDOW_BLUR"
+    | "SUSPICIOUS_TYPING"
+    | "HINT_REQUESTED"
+    | "FACE_MISSING"
+    | "MULTIPLE_FACES"
+    | "LOOK_AWAY"
+    | "LONG_SILENCE";
   description?: string;
   metadata?: Record<string, unknown>;
 }
@@ -749,6 +762,10 @@ export async function logActivityEvent(input: LogActivityInput) {
       "WINDOW_BLUR",
       "SUSPICIOUS_TYPING",
       "HINT_REQUESTED",
+      "FACE_MISSING",
+      "MULTIPLE_FACES",
+      "LOOK_AWAY",
+      "LONG_SILENCE",
     ] as const;
 
     if (!ALLOWED_TYPES.includes(type)) {
