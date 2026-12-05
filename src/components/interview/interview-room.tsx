@@ -469,7 +469,13 @@ export function InterviewRoom({ interview }: InterviewRoomProps) {
           </div>
 
           {/* LiveKit WebRTC Real-Time Voice Audio Session */}
-          <LiveKitAudioSession interviewId={interview.id} />
+          <LiveKitAudioSession
+            interviewId={interview.id}
+            enableVideo={interview.mode !== "PRACTICE"}
+            onCaptionReceived={({ speaker, text }) =>
+              setLiveCaptions(`${speaker === "AI" ? "Interviewer" : "You"}: ${text}`)
+            }
+          />
 
           {/* High Contrast Accessibility Toggle */}
           <button
