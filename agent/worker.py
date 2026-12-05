@@ -101,6 +101,7 @@ class BrainClient:
         interview_id: str,
         question_id: str,
         utterance: str,
+        clarification_count: int = 0,
     ) -> dict[str, Any]:
         return await self._post_with_retry(
             "/api/agent/intent",
@@ -108,6 +109,7 @@ class BrainClient:
                 "interviewId": interview_id,
                 "questionId": question_id,
                 "utterance": utterance,
+                "clarificationCount": clarification_count,
             },
         )
 
@@ -297,7 +299,7 @@ async def entrypoint(ctx: JobContext) -> None:
                     alt = stt_event.alternatives[0] if stt_event.alternatives else None
                     if alt and alt.text.strip():
                         transcript_parts.append(alt.text.strip())
-                    stt_final_event.set()
+                        stt_final_event.set()
 
         await asyncio.gather(forward_audio(), handle_vad(), handle_stt())
 
@@ -431,6 +433,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 continue
 
             follow_up_count = 0
+            clarification_count = 0
             active_follow_up_prompt: Optional[str] = None
             active_follow_up_target: Optional[str] = None
 
@@ -472,8 +475,15 @@ async def entrypoint(ctx: JobContext) -> None:
 
                 # Check utterance intent (ANSWER vs. CLARIFICATION vs. REPEAT) before grading
                 try:
-                    intent_resp = await brain.classify_intent(interview_id, question_id, captured_text)
+                    intent_resp = await brain.classify_intent(
+                        interview_id,
+                        question_id,
+                        captured_text,
+                        clarification_count=clarification_count,
+                    )
                     intent = intent_resp.get("intent", "ANSWER")
+                    if intent == "CLARIFICATION":
+                        clarification_count += 1
                     if intent in ("REPEAT", "CLARIFICATION") and intent_resp.get("reply"):
                         await speak(intent_resp["reply"], question_id=question_id)
                         continue
