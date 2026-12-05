@@ -2,6 +2,7 @@ import assert from "node:assert";
 import {
   verifyFollowUpAntiLeak,
   detectUtteranceIntentHeuristic,
+  verifyClarificationAntiLeak,
 } from "../src/lib/interview-brain";
 import { getLiveKitConfig } from "../src/lib/livekit";
 
@@ -101,6 +102,23 @@ export function runInterviewBrainTests() {
       "I would use a hash map to store seen complements so lookups run in O(1) time."
     ),
     "ANSWER"
+  );
+
+  // 9. Clarification anti-leak against expectedTopics
+  const safeClarification = verifyClarificationAntiLeak(
+    "You can assume the input array fits in memory and contains only integers.",
+    ["Hash Map", "O(n) time complexity"]
+  );
+  assert.strictEqual(safeClarification.safe, true);
+
+  const leakyClarification = verifyClarificationAntiLeak(
+    "Think about using a Hash Map to achieve better lookup speed.",
+    ["Hash Map", "O(n) time complexity"]
+  );
+  assert.strictEqual(
+    leakyClarification.safe,
+    false,
+    "Clarification naming expectedTopic must be blocked"
   );
 
   console.log("  ✔ All Interview Brain & Follow-Up Verifier Tests Passed!");
