@@ -35,7 +35,8 @@ Score from 0.0 to 10.0:
 - 8-9: Excellent, clear explanation, covers trade-offs and edge cases.
 - 10: Exceptional FAANG-level mastery with exemplary communication.
 
-If the answer leaves an intriguing gap or requires clarification, set shouldFollowUp to true and provide a followUpQuestion.
+If the answer leaves a gap on one or more expected topics, map each expected topic in "coverage" as "covered", "weak", or "missing".
+If any expected topic is "missing" or "weak" and a follow-up is warranted, set "shouldFollowUp" to true, set "followUpTarget" to that exact missing/weak topic, and write a concise "followUpQuestion" that probes that gap without revealing the rubric, scoring rules, or answer. If all expected topics are "covered", set "shouldFollowUp" to false.
 `;
 
 export const REPORT_GENERATION_SYSTEM_PROMPT = `
