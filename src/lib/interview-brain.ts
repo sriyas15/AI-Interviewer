@@ -417,6 +417,8 @@ export async function submitAnswerThroughBrain(input: {
 
       const verifier = verifyFollowUpAntiLeak({
         followUpQuestion: followUpEval.followUpQuestion,
+        followUpTarget: followUpEval.followUpTarget,
+        coverage: followUpEval.coverage,
         expectedTopics: targetQuestion.expectedTopics,
         existingFollowUpCount: existingFollowUps + 1,
       });
@@ -484,6 +486,8 @@ export async function submitAnswerThroughBrain(input: {
 
   const verifier = verifyFollowUpAntiLeak({
     followUpQuestion: evaluationResult.followUpQuestion,
+    followUpTarget: evaluationResult.followUpTarget,
+    coverage: evaluationResult.coverage,
     expectedTopics: targetQuestion.expectedTopics,
     existingFollowUpCount: 0,
   });
