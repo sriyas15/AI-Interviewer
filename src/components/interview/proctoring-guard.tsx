@@ -186,6 +186,111 @@ export function ProctoringGuard({ interviewId, onSecurityWarning, policy }: Proc
     };
   }, [throttledLog, triggerWarning]);
 
+  // 6. Lightweight In-Browser Video Face & Attention Checks (Assessment Mode Only)
+  useEffect(() => {
+    if (!policy) return; // Disabled in PRACTICE mode
+
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let noFaceSince: number | null = null;
+    let lookAwaySince: number | null = null;
+
+    const startFaceMonitor = async () => {
+      try {
+        const FaceDetectorCtor = (
+          window as unknown as {
+            FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => {
+              detect: (source: HTMLVideoElement) => Promise<Array<{ boundingBox: DOMRectReadOnly }>>;
+            };
+          }
+        ).FaceDetector;
+
+        if (!FaceDetectorCtor || !navigator.mediaDevices?.getUserMedia) {
+          return;
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 320, height: 240, facingMode: "user" },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        const video = document.createElement("video");
+        video.srcObject = stream;
+        video.muted = true;
+        video.playsInline = true;
+        await video.play().catch(() => {});
+
+        const detector = new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 3 });
+
+        intervalId = setInterval(async () => {
+          if (cancelled || video.readyState < 2) return;
+          try {
+            const faces = await detector.detect(video);
+            const now = Date.now();
+
+            if (faces.length === 0) {
+              lookAwaySince = null;
+              if (!noFaceSince) noFaceSince = now;
+              // Ignore brief gaps under 4 seconds
+              if (now - noFaceSince >= 4000) {
+                throttledLog(
+                  "FACE_MISSING",
+                  `No face detected in frame for ${Math.round((now - noFaceSince) / 1000)}s.`,
+                  10000
+                );
+              }
+            } else {
+              noFaceSince = null;
+              if (faces.length > 1) {
+                if (
+                  throttledLog(
+                    "MULTIPLE_FACES",
+                    `Multiple faces (${faces.length}) detected in camera frame.`,
+                    10000
+                  )
+                ) {
+                  triggerWarning("Multiple faces detected in frame. Please ensure you are alone.");
+                }
+              }
+
+              // Check horizontal center alignment as a lightweight attention heuristic
+              const box = faces[0].boundingBox;
+              const centerX = (box.x + box.width / 2) / (video.videoWidth || 320);
+              if (centerX < 0.2 || centerX > 0.8) {
+                if (!lookAwaySince) lookAwaySince = now;
+                if (now - lookAwaySince >= 4000) {
+                  throttledLog(
+                    "LOOK_AWAY",
+                    `Candidate looking away from screen for ${Math.round((now - lookAwaySince) / 1000)}s.`,
+                    12000
+                  );
+                }
+              } else {
+                lookAwaySince = null;
+              }
+            }
+          } catch {
+            // Ignore transient detection frame errors
+          }
+        }, 2000);
+      } catch {
+        // Camera permission denied or unavailable; never block candidate
+      }
+    };
+
+    startFaceMonitor();
+
+    return () => {
+      cancelled = true;
+      if (intervalId) clearInterval(intervalId);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    };
+  }, [policy, throttledLog, triggerWarning]);
+
   return (
     <div className="flex items-center gap-2">
       {/* Fullscreen Toggle Button (C6) */}
