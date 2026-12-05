@@ -85,6 +85,7 @@ export async function callLLM(
   const customBaseUrl = process.env.LLM_BASE_URL?.trim();
   const customApiKey = process.env.LLM_API_KEY?.trim();
   const customModel = process.env.LLM_MODEL?.trim() || "llama-3.3-70b-versatile";
+  const promptVersion = process.env.PROMPT_VERSION?.trim() || "v2.2";
   const useJsonMode = process.env.LLM_JSON_MODE !== "false";
   const inputCostPer1M = Number(process.env.LLM_INPUT_COST_PER_1M || 0);
   const outputCostPer1M = Number(process.env.LLM_OUTPUT_COST_PER_1M || 0);
@@ -137,7 +138,7 @@ export async function callLLM(
             logLLMTelemetry({
               action: "callLLM_custom",
               model: customModel,
-              promptVersion: "v2.2",
+              promptVersion,
               durationMs: Date.now() - startTime,
               tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
               estimatedCost,
@@ -146,7 +147,7 @@ export async function callLLM(
             return {
               text,
               modelName: customModel,
-              promptVersion: "v2.2",
+              promptVersion,
               tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
               estimatedCost,
             };
@@ -214,7 +215,7 @@ export async function callLLM(
           logLLMTelemetry({
             action: "callLLM_gemini",
             model: "gemini-1.5-flash",
-            promptVersion: "v2.1",
+            promptVersion,
             durationMs: Date.now() - startTime,
             tokens: { prompt: promptTokens, completion: candidatesTokens, total: totalTokens },
             estimatedCost: cost,
@@ -223,7 +224,7 @@ export async function callLLM(
           return {
             text,
             modelName: "gemini-1.5-flash",
-            promptVersion: "v2.1",
+            promptVersion,
             tokens: { prompt: promptTokens, completion: candidatesTokens, total: totalTokens },
             estimatedCost: cost,
           };
@@ -269,7 +270,7 @@ export async function callLLM(
           logLLMTelemetry({
             action: "callLLM_openai",
             model: "gpt-4o-mini",
-            promptVersion: "v2.1",
+            promptVersion,
             durationMs: Date.now() - startTime,
             tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
             estimatedCost: cost,
@@ -278,7 +279,7 @@ export async function callLLM(
           return {
             text,
             modelName: "gpt-4o-mini",
-            promptVersion: "v2.1",
+            promptVersion,
             tokens: { prompt: promptTokens, completion: completionTokens, total: totalTokens },
             estimatedCost: cost,
           };
