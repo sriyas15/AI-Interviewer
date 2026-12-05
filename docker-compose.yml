@@ -155,6 +155,38 @@ services:
       SMTP_USER: "${SMTP_USER:-}"
       SMTP_PASS: "${SMTP_PASS:-}"
       SMTP_FROM: "${SMTP_FROM:-AI Interviewer <no-reply@ai-interviewer.com>}"
+      LIVEKIT_URL: "${LIVEKIT_URL:-ws://localhost:7880}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-}"
+      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-}"
+
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: ai_interviewer_livekit
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    container_name: ai_interviewer_agent
+    restart: unless-stopped
+    depends_on:
+      - livekit
+      - app
+    environment:
+      LIVEKIT_URL: "ws://livekit:7880"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-}"
+      NEXTJS_INTERNAL_URL: "http://app:3000"
+      AGENT_INTERNAL_SECRET: "${AGENT_INTERNAL_SECRET:-}"
+      DEEPGRAM_API_KEY: "${DEEPGRAM_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
 
 volumes:
   postgres_data:
